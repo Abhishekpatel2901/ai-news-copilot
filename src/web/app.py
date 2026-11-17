@@ -1,0 +1,167 @@
+from pathlib import Path
+from typing import Optional, List
+from fastapi import FastAPI, Request, Query, Header, HTTPException
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
+from src.core.config import config
+from src.core.database import db
+from src.core.llm import get_available_models
+from src.core.rag import rag
+
+app = FastAPI(title="AI News Copilot", version="1.0.0")
+
+
+@app.get("/health")
+async def health_check():
+    """Health check endpoint for Render / Railway / uptime monitoring."""
+    latest = db.get_latest_digest()
+    return {
+        "status": "ok",
+        "latest_digest_date": latest["date"] if latest else None,
+        "rag_mode": "chromadb" if config.USE_CHROMADB else "sqlite_ranked",
+    }
+
+# Setup template engine
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class ChatRequest(BaseModel):
+    message: str
+    date: Optional[str] = None
+    provider: Optional[str] = None
+    history: Optional[List[ChatMessage]] = []
+
+
+def _get_history_dates(limit: int = 30) -> List[str]:
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT date FROM daily_digests ORDER BY date DESC LIMIT ?", (limit,))
+        return [row["date"] for row in cursor.fetchall()]
+
+
+@app.get("/", response_class=HTMLResponse)
+@app.get("/chat", response_class=HTMLResponse)
+async def chat_page(request: Request, date: Optional[str] = Query(None)):
+    """Render the responsive mobile/desktop chat interface."""
+    target_date = date
+    digest = None
+
+    if target_date:
+        digest = db.get_daily_digest(target_date)
+
+    if not digest:
+        digest = db.get_latest_digest()
+        if digest:
+            target_date = digest["date"]
+
+    articles = []
+    if target_date:
+        articles = db.get_articles_by_digest_date(target_date)
+
+    history_dates = _get_history_dates(limit=30)
+    models = get_available_models()
+
+    return templates.TemplateResponse(
+        "index.html",
+        {
+            "request": request,
+            "date": target_date,
+            "digest": digest,
+            "articles": articles,
+            "top_stories": [a for a in articles if a.get("is_top_story")][:4],
+            "history_dates": history_dates,
+            "models": models,
+            "default_provider": config.LLM_PROVIDER,
+        },
+    )
+
+
+@app.get("/api/models")
+async def list_models():
+    """Return the 3 free-tier LLM options and configuration status."""
+    return {
+        "default_provider": config.LLM_PROVIDER,
+        "models": get_available_models(),
+    }
+
+
+@app.get("/api/digest")
+async def get_digest(date: Optional[str] = None):
+    """Retrieve digest and article details for a given date."""
+    digest = db.get_daily_digest(date) if date else db.get_latest_digest()
+    if not digest:
+        return JSONResponse({"status": "not_found", "message": "No digest found"}, status_code=404)
+
+    articles = db.get_articles_by_digest_date(digest["date"])
+    return {
+        "date": digest["date"],
+        "digest_text": digest["digest_text"],
+        "deep_dive_link": digest["deep_dive_link"],
+        "articles": articles,
+    }
+
+
+@app.get("/api/history")
+async def get_history():
+    """Retrieve list of all stored digest dates."""
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT date, created_at FROM daily_digests ORDER BY date DESC LIMIT 30")
+        rows = [dict(r) for r in cursor.fetchall()]
+        return {"history": rows}
+
+
+@app.post("/api/chat")
+async def chat_endpoint(payload: ChatRequest):
+    """Deep-dive RAG chat endpoint supporting per-request model provider selection."""
+    if not payload.message.strip():
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
+
+    history_dicts = [{"role": m.role, "content": m.content} for m in (payload.history or [])]
+
+    try:
+        response_data = rag.answer_question(
+            question=payload.message,
+            digest_date=payload.date,
+            chat_history=history_dicts,
+            provider=payload.provider,
+        )
+        return {
+            "reply": response_data["answer"],
+            "sources": response_data.get("sources", []),
+            "provider": response_data.get("provider", config.LLM_PROVIDER),
+        }
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content={"reply": f"Sorry, I encountered an error processing your request: {str(e)}", "sources": []},
+        )
+
+
+@app.get("/api/search")
+async def search_news(q: str = Query(..., min_length=2)):
+    """Keyword search across historical news items."""
+    results = db.search_articles(q, limit=10)
+    return {"query": q, "results": results}
+
+
+@app.post("/api/jobs/daily-brief")
+async def trigger_daily_brief(x_cron_secret: Optional[str] = Header(None)):
+    """Protected endpoint to trigger ingestion, digest, and Telegram send on demand."""
+    if not config.CRON_SECRET or x_cron_secret != config.CRON_SECRET:
+        raise HTTPException(status_code=401, detail="Invalid or missing X-Cron-Secret header")
+
+    from main import run_daily_brief
+    await run_daily_brief()
+    latest = db.get_latest_digest()
+    return {
+        "status": "completed",
+        "date": latest["date"] if latest else None,
+    }

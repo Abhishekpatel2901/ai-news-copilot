@@ -1,0 +1,37 @@
+# Render Blueprint for 1-click Free Web Service deployment
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: ai-news-copilot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements-cloud.txt
+    startCommand: uvicorn src.web.app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.5"
+      - key: USE_CHROMADB
+        value: "false"
+      - key: LLM_PROVIDER
+        value: "gemini"
+      - key: GEMINI_MODEL
+        value: "gemini-3.5-flash"
+      - key: GROQ_MODEL
+        value: "openai/gpt-oss-120b"
+      - key: OPENROUTER_MODEL
+        value: "google/gemma-4-31b-it:free"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: WEB_BASE_URL
+        sync: false
+      - key: CRON_SECRET
+        sync: false

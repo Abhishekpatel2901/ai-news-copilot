@@ -1,0 +1,92 @@
+# 🤖 Daily AI News Telegram Bot + Deep-Dive Chat
+
+An automated system that fetches the last 24 hours of AI news, generates a concise daily intelligence brief, delivers it to your **Telegram** (100% free forever) with a deep-dive link/button, and hosts a mobile-friendly web chat interface powered by RAG to explore today's stories and past news archives.
+
+---
+
+## 🌟 Key Features
+
+1. **Multi-Source News Aggregation**: Collects breaking AI news from:
+   - Official Lab Blogs (OpenAI, Google DeepMind)
+   - Tech News RSS (TechCrunch AI, VentureBeat, Ars Technica, The Verge, MIT Tech Review)
+   - Community & Research (Hacker News, Hugging Face Daily Papers, arXiv, Reddit)
+2. **AI Impact Scoring & Summarization**: Ranks candidate stories (1–10) and writes a punchy daily digest.
+3. **Free Telegram Delivery**: Sends formatted digests directly to your Telegram with zero per-message fees, zero template approvals, and an automatic clickable button when hosted on HTTPS.
+4. **Interactive Web Chat Window (RAG)**:
+   - Opens via `/chat?date=YYYY-MM-DD` with today's digest preloaded.
+   - One-click suggestion chips for fast deep dives.
+   - Persistent SQLite + ChromaDB vector store for querying past AI news with source citations.
+5. **Pluggable Free LLM Providers**: Defaults to **Google Gemini** (`gemini-3.5-flash` with automatic multi-model failover), with optional support for **Groq** and **OpenRouter**.
+6. **\$0 Daily Automation**: Automated morning cron via **GitHub Actions**.
+
+---
+
+## 🚀 Quick Setup
+
+### 1. Create Your Free Telegram Bot (1 Minute)
+1. Open Telegram and search for **`@BotFather`**.
+2. Send `/newbot`, choose a name and username (must end in `bot`).
+3. Copy the **Bot Token** BotFather gives you.
+4. Open your new bot's chat link and tap **Start** (send `/start`).
+
+### 2. Configure `.env`
+Copy `.env.example` to `.env`:
+```powershell
+copy .env.example .env
+```
+Add your keys in `.env`:
+```ini
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-3.5-flash
+
+TELEGRAM_BOT_TOKEN=paste_botfather_token_here
+```
+Then auto-discover your Telegram Chat ID:
+```powershell
+python main.py --action=telegram_id
+```
+Paste the printed `TELEGRAM_CHAT_ID=...` line into `.env`.
+
+### 3. Available CLI Commands
+* **Find your Telegram Chat ID:**
+  ```powershell
+  python main.py --action=telegram_id
+  ```
+* **Fetch & score latest AI news:**
+  ```powershell
+  python main.py --action=ingest
+  ```
+* **Generate today's brief:**
+  ```powershell
+  python main.py --action=digest
+  ```
+* **Send brief to Telegram:**
+  ```powershell
+  python main.py --action=send
+  ```
+* **Run full daily pipeline (Ingest → Digest → Send):**
+  ```powershell
+  python main.py --action=daily_brief
+  ```
+* **Start the Web Chat Server:**
+  ```powershell
+  python main.py --action=serve
+  ```
+  Open [http://localhost:8000/chat](http://localhost:8000/chat).
+
+---
+
+## ☁️ Free Cloud Deployment (Render + GitHub Actions)
+
+1. Push this repository to a GitHub repo (`.gitignore` protects `.env` and recovery files automatically).
+2. Deploy the web chat app for free on **Render**:
+   - Go to [https://dashboard.render.com/](https://dashboard.render.com/) → **New +** → **Blueprint** → select your GitHub repo (`render.yaml` configures everything automatically on the Free plan!).
+   - Fill in your secret env vars (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) and copy your live Render URL (e.g., `https://ai-news-copilot.onrender.com`).
+3. Turn on the **8:00 AM Daily Telegram Schedule** in GitHub:
+   - In GitHub: **Settings → Secrets and variables → Actions**, add:
+     - `GEMINI_API_KEY` (and optionally `GROQ_API_KEY`, `OPENROUTER_API_KEY`)
+     - `TELEGRAM_BOT_TOKEN`
+     - `TELEGRAM_CHAT_ID`
+     - `WEB_BASE_URL` = your live Render URL (e.g., `https://ai-news-copilot.onrender.com`)
+   - Every morning at 8:00 AM IST, GitHub Actions fetches the latest 24h AI news, sends your Telegram brief with a **clickable `[💬 Deep-Dive & Ask Past News]` button**, and commits the updated `data/news_archive.db` so Render auto-syncs with the new archive!

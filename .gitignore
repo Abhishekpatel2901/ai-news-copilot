@@ -1,0 +1,25 @@
+# Secrets & environment variables (NEVER commit .env!)
+.env
+.env.local
+.env.*.local
+twilio_*.txt
+*recovery_code*.txt
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Vector database binary files (rebuilt automatically from SQLite or on server)
+data/chroma_db/
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

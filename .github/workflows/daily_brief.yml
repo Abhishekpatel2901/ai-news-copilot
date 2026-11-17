@@ -1,0 +1,52 @@
+name: Daily AI News Telegram Brief
+
+on:
+  schedule:
+    # Runs every day at 02:30 UTC (08:00 AM IST) - adjust to your timezone
+    - cron: '30 2 * * *'
+  workflow_dispatch: # Allows manual trigger from GitHub UI anytime
+
+jobs:
+  run-daily-brief:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: requirements-cloud.txt
+
+      - name: Install Lightweight Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-cloud.txt
+
+      - name: Run Daily AI Brief Pipeline
+        env:
+          USE_CHROMADB: 'false'
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER || 'gemini' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ secrets.GEMINI_MODEL || 'gemini-3.5-flash' }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_MODEL: ${{ secrets.GROQ_MODEL || 'openai/gpt-oss-120b' }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL: ${{ secrets.OPENROUTER_MODEL || 'google/gemma-4-31b-it:free' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WEB_BASE_URL: ${{ secrets.WEB_BASE_URL || 'http://localhost:8000' }}
+        run: |
+          python main.py --action daily_brief
+
+      - name: Archive Daily News DB (Triggers Render Auto-Sync)
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/news_archive.db
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update daily AI news archive" && git push)
+        continue-on-error: true
