@@ -69,9 +69,9 @@ async def chat_page(request: Request, date: Optional[str] = Query(None)):
     models = get_available_models()
 
     return templates.TemplateResponse(
-        "index.html",
-        {
-            "request": request,
+        request=request,
+        name="index.html",
+        context={
             "date": target_date,
             "digest": digest,
             "articles": articles,
