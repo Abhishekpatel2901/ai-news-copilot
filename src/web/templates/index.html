@@ -52,16 +52,21 @@
 
       <!-- HEADER CONTROLS: Model Switcher + Past Date Switcher -->
       <div class="flex items-center gap-2 flex-wrap">
-        <!-- 3 Free Models Picker -->
-        <div class="flex items-center bg-slate-800/90 border border-slate-700/80 rounded-lg px-2 py-1 text-xs text-slate-200">
-          <i data-lucide="cpu" class="w-3.5 h-3.5 mr-1.5 text-violet-400 flex-shrink-0"></i>
-          <select id="modelSelector" aria-label="Select AI Model" class="bg-transparent text-xs text-slate-200 focus:outline-none cursor-pointer pr-1">
-            {% for m in models %}
-            <option value="{{ m.id }}" class="bg-slate-900 text-slate-100" {% if m.id == default_provider %}selected{% endif %}>
-              {{ m.name }}{% if not m.configured %} (Set key in .env){% endif %}
-            </option>
-            {% endfor %}
-          </select>
+        <!-- 3 Free Models Picker + Live Quota Badge -->
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <div class="flex items-center bg-slate-800/90 border border-slate-700/80 rounded-lg px-2 py-1 text-xs text-slate-200">
+            <i data-lucide="cpu" class="w-3.5 h-3.5 mr-1.5 text-violet-400 flex-shrink-0"></i>
+            <select id="modelSelector" aria-label="Select AI Model" class="bg-transparent text-xs text-slate-200 focus:outline-none cursor-pointer pr-1">
+              {% for m in models %}
+              <option value="{{ m.id }}" class="bg-slate-900 text-slate-100" {% if m.id == default_provider %}selected{% endif %}>
+                {{ m.name }}{% if not m.configured %} (Set key in .env){% elif m.quota and m.quota.exhausted %} (Limit reached){% endif %}
+              </option>
+              {% endfor %}
+            </select>
+          </div>
+          <span id="quotaBadge" title="Tracked requests remaining today for selected model" class="inline-flex items-center px-2 py-1 rounded-lg text-[11px] font-medium bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+            Loading quota...
+          </span>
         </div>
 
         <!-- Past News Date Switcher -->
@@ -169,6 +174,15 @@
   <!-- FIXED BOTTOM INPUT BAR -->
   <footer class="flex-none bg-slate-900/95 backdrop-blur-md border-t border-slate-800 p-3 md:p-4 z-20">
     <div class="max-w-4xl mx-auto">
+      <!-- Switch Model Prompt Banner (shown when selected model quota is exhausted) -->
+      <div id="switchModelBanner" class="hidden mb-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2.5 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center space-x-2">
+          <i data-lucide="alert-triangle" class="w-4 h-4 text-amber-400 flex-shrink-0"></i>
+          <span id="switchModelBannerText">Current model limit reached. Switch model to continue:</span>
+        </div>
+        <div id="switchModelButtons" class="flex flex-wrap items-center gap-1.5"></div>
+      </div>
+
       <form id="chatForm" class="flex items-end space-x-2">
         <div class="relative flex-1">
           <textarea 
@@ -211,8 +225,88 @@
     const loadingIndicator = document.getElementById("loadingIndicator");
     const modelSelector = document.getElementById("modelSelector");
     const dateSelector = document.getElementById("dateSelector");
+    const quotaBadge = document.getElementById("quotaBadge");
+    const switchModelBanner = document.getElementById("switchModelBanner");
+    const switchModelBannerText = document.getElementById("switchModelBannerText");
+    const switchModelButtons = document.getElementById("switchModelButtons");
 
+    let modelsCatalog = {{ models | tojson }};
     let conversationHistory = [];
+    let pendingRetryMessage = null;
+
+    function getModelMeta(providerId) {
+      return modelsCatalog.find(m => m.id === providerId) || null;
+    }
+
+    function updateModelQuotaUI() {
+      if (!modelSelector) return;
+
+      Array.from(modelSelector.options).forEach(opt => {
+        const meta = getModelMeta(opt.value);
+        if (!meta) return;
+        let suffix = "";
+        if (!meta.configured) suffix = " (Set key in .env)";
+        else if (meta.quota && meta.quota.exhausted) suffix = " (Limit reached)";
+        opt.textContent = meta.name + suffix;
+      });
+
+      const currentMeta = getModelMeta(modelSelector.value);
+      if (quotaBadge && currentMeta) {
+        const q = currentMeta.quota || { remaining: 0, limit: 0, exhausted: false };
+        if (!currentMeta.configured) {
+          quotaBadge.className = "inline-flex items-center px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700";
+          quotaBadge.textContent = "Key not set";
+        } else if (q.exhausted || q.remaining <= 0) {
+          quotaBadge.className = "inline-flex items-center px-2 py-1 rounded-lg text-[11px] font-medium bg-rose-500/15 text-rose-300 border border-rose-500/30";
+          quotaBadge.textContent = `0/${q.limit} left (Exhausted)`;
+        } else {
+          const ratio = q.limit > 0 ? q.remaining / q.limit : 1;
+          const colorCls = ratio <= 0.2
+            ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+            : "bg-emerald-500/10 text-emerald-300 border-emerald-500/20";
+          quotaBadge.className = `inline-flex items-center px-2 py-1 rounded-lg text-[11px] font-medium border ${colorCls}`;
+          quotaBadge.textContent = `${q.remaining}/${q.limit} left`;
+        }
+      }
+
+      if (switchModelBanner && switchModelButtons && currentMeta) {
+        const q = currentMeta.quota || {};
+        if (currentMeta.configured && q.exhausted) {
+          const alts = modelsCatalog.filter(m => m.id !== currentMeta.id && m.configured && !(m.quota && m.quota.exhausted));
+          switchModelButtons.innerHTML = "";
+          if (alts.length > 0) {
+            switchModelBannerText.textContent = `${currentMeta.name} daily limit reached. Switch model to chat:`;
+            alts.forEach(alt => {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 border border-amber-400/40 font-medium cursor-pointer transition";
+              btn.textContent = `Switch to ${alt.name} (${alt.quota.remaining} left)`;
+              btn.addEventListener("click", () => switchToProvider(alt.id));
+              switchModelButtons.appendChild(btn);
+            });
+          } else {
+            switchModelBannerText.textContent = "All configured AI models have reached today's limit. Limits reset daily.";
+          }
+          switchModelBanner.classList.remove("hidden");
+        } else {
+          switchModelBanner.classList.add("hidden");
+        }
+      }
+      refreshIcons();
+    }
+
+    function switchToProvider(providerId, retryText = null) {
+      if (!modelSelector) return;
+      modelSelector.value = providerId;
+      localStorage.setItem("ai_news_selected_model", providerId);
+      updateModelQuotaUI();
+      const textToRetry = retryText || pendingRetryMessage;
+      if (textToRetry) {
+        pendingRetryMessage = null;
+        chatInput.value = textToRetry;
+        submitMessage();
+      }
+    }
 
     // Restore saved model preference if valid
     if (modelSelector) {
@@ -222,7 +316,9 @@
       }
       modelSelector.addEventListener("change", () => {
         localStorage.setItem("ai_news_selected_model", modelSelector.value);
+        updateModelQuotaUI();
       });
+      updateModelQuotaUI();
     }
 
     // Past News Date Switcher
@@ -306,7 +402,7 @@
     }
 
     // Append Message to Chat
-    function appendMessage(role, text, sources = [], providerUsed = null) {
+    function appendMessage(role, text, sources = [], providerUsed = null, meta = {}) {
       const msgDiv = document.createElement("div");
       msgDiv.className = "flex items-start space-x-3";
 
@@ -344,10 +440,46 @@
             </div>
           `);
         }
+
+        if (meta && meta.fallback_used) {
+          const usedLabel = meta.provider_name || providerUsed || "another model";
+          const reqLabel = meta.requested_provider_name || meta.requested_provider || "your selected model";
+          const brief = meta.fallback_reason_brief || "Selected model encountered an error";
+          const detailBlock = meta.fallback_error_detail
+            ? `<details class="mt-1.5">
+                 <summary class="cursor-pointer text-[11px] text-amber-300 underline underline-offset-2">View detailed error</summary>
+                 <pre class="mt-1.5 p-2 rounded bg-slate-950/90 border border-amber-500/20 text-[11px] text-slate-300 whitespace-pre-wrap break-words">${escapeHtml(meta.fallback_error_detail)}</pre>
+               </details>`
+            : "";
+          footerParts.push(`
+            <div class="mt-2 rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-200">
+              <div>⚡ <strong>Auto-switched model:</strong> This response came from <strong>${escapeHtml(usedLabel)}</strong> instead of <strong>${escapeHtml(reqLabel)}</strong> due to: ${escapeHtml(brief)}.</div>
+              ${detailBlock}
+            </div>
+          `);
+        } else if (meta && meta.error_detail) {
+          footerParts.push(`
+            <details class="mt-2 text-xs text-rose-300">
+              <summary class="cursor-pointer underline underline-offset-2">View detailed error</summary>
+              <pre class="mt-1.5 p-2 rounded bg-slate-950/90 border border-rose-500/20 text-[11px] text-slate-300 whitespace-pre-wrap break-words">${escapeHtml(meta.error_detail)}</pre>
+            </details>
+          `);
+        }
+
+        if (meta && Array.isArray(meta.switch_alternatives) && meta.switch_alternatives.length > 0) {
+          const altButtonsHtml = meta.switch_alternatives.map(alt => `
+            <button type="button" data-switch-provider="${escapeHtml(alt.id)}"
+              class="inline-switch-btn px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium cursor-pointer transition">
+              Switch to ${escapeHtml(alt.name)} (${alt.quota ? alt.quota.remaining : 0} left)
+            </button>
+          `).join("");
+          footerParts.push(`<div class="mt-2 flex flex-wrap gap-2">${altButtonsHtml}</div>`);
+        }
+
         if (providerUsed) {
           footerParts.push(`
             <div class="text-[10px] text-slate-500 uppercase tracking-wider mt-1">
-              Model: ${escapeHtml(providerUsed)}
+              Model: ${escapeHtml(meta.provider_name || providerUsed)}
             </div>
           `);
         }
@@ -368,6 +500,12 @@
       }
 
       messagesList.appendChild(msgDiv);
+      msgDiv.querySelectorAll(".inline-switch-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const pid = btn.getAttribute("data-switch-provider");
+          if (pid) switchToProvider(pid);
+        });
+      });
       refreshIcons();
       scrollToBottom();
     }
@@ -403,11 +541,27 @@
         loadingIndicator.classList.add("hidden");
         sendBtn.disabled = false;
 
+        if (Array.isArray(data.models)) {
+          modelsCatalog = data.models;
+          updateModelQuotaUI();
+        }
+
         if (response.ok && data.reply) {
-          appendMessage("assistant", data.reply, data.sources, data.provider);
+          pendingRetryMessage = null;
+          appendMessage("assistant", data.reply, data.sources, data.provider, data);
           conversationHistory.push({ role: "assistant", content: data.reply });
+        } else if (response.status === 429 && data.error_code === "MODEL_EXHAUSTED") {
+          if (conversationHistory.length && conversationHistory[conversationHistory.length - 1].role === "user") {
+            conversationHistory.pop();
+          }
+          pendingRetryMessage = message;
+          const alts = data.available_alternatives || [];
+          const promptText = alts.length > 0
+            ? `⚠️ **${data.requested_provider_name || selectedProvider}** has reached its limit for today. Choose another model below to switch and retry your question:`
+            : `⚠️ **${data.requested_provider_name || selectedProvider}** has reached its limit, and no other models have remaining quota today.`;
+          appendMessage("assistant", promptText, [], null, { switch_alternatives: alts });
         } else {
-          appendMessage("assistant", "⚠️ " + (data.detail || data.reply || "Unable to retrieve answer. Please try again."));
+          appendMessage("assistant", "⚠️ " + (data.detail || data.reply || "Unable to retrieve answer. Please try again."), [], null, data);
         }
       } catch (err) {
         console.error("Chat error:", err);

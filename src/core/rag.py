@@ -1,7 +1,7 @@
 import logging
 from typing import List, Dict, Any, Optional
 from src.core.config import config
-from src.core.llm import get_llm_client
+from src.core.llm import generate_with_fallback
 from src.core.database import db
 
 logger = logging.getLogger(__name__)
@@ -157,14 +157,16 @@ class RAGService:
         digest_date: Optional[str] = None,
         chat_history: Optional[List[Dict[str, str]]] = None,
         provider: Optional[str] = None,
+        database=None,
     ) -> Dict[str, Any]:
         """Generate a grounded answer to a user question using retrieved context."""
+        target_db = database or db
         retrieved_docs = self.query(question, n_results=5, digest_date=None)
 
         top_stories_context = ""
         sources = []
         if digest_date:
-            today_articles = db.get_articles_by_digest_date(digest_date)
+            today_articles = target_db.get_articles_by_digest_date(digest_date)
             if today_articles:
                 top_stories_context = f"--- ARTICLES FROM {digest_date} DIGEST ---\n"
                 for art in today_articles[:6]:
@@ -209,17 +211,24 @@ Please answer the question accurately and informatively based on the context abo
 """
 
         chosen_provider = (provider or config.LLM_PROVIDER or "gemini").lower()
-        llm = get_llm_client(chosen_provider)
-        answer = llm.generate(
+        llm_res = generate_with_fallback(
             prompt=prompt,
             system_prompt=RAG_SYSTEM_PROMPT,
             temperature=0.3,
+            preferred_provider=chosen_provider,
+            database=target_db,
         )
 
         return {
-            "answer": answer,
+            "answer": llm_res["text"],
             "sources": unique_sources[:6],
-            "provider": chosen_provider,
+            "provider": llm_res["provider"],
+            "provider_name": llm_res["provider_name"],
+            "requested_provider": llm_res["requested_provider"],
+            "requested_provider_name": llm_res["requested_provider_name"],
+            "fallback_used": llm_res["fallback_used"],
+            "fallback_reason_brief": llm_res.get("fallback_reason_brief"),
+            "fallback_error_detail": llm_res.get("fallback_error_detail"),
         }
 
 

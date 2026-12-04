@@ -17,7 +17,10 @@ An automated system that fetches the last 24 hours of AI news, generates a conci
    - Opens via `/chat?date=YYYY-MM-DD` with today's digest preloaded.
    - One-click suggestion chips for fast deep dives.
    - Persistent SQLite + ChromaDB vector store for querying past AI news with source citations.
-6. **Pluggable Free LLM Providers**: Defaults to **Google Gemini** (`gemini-3.5-flash` with automatic multi-model failover), with optional support for **Groq** and **OpenRouter**.
+6. **Pluggable Free LLM Providers + Quota Protection & Auto-Failover**:
+   - Supports **Google Gemini**, **Groq**, and **OpenRouter**, switchable from the `/chat` UI dropdown or via `python main.py --action=setup`.
+   - Tracks daily usage per provider (`GEMINI_DAILY_LIMIT`, `GROQ_DAILY_LIMIT`, `OPENROUTER_DAILY_LIMIT` + upstream `x-ratelimit-remaining-requests` headers when available) and displays a live remaining quota badge in `/chat`.
+   - When the selected model hits its limit, prompts the user with 1-click buttons to switch to another available model; if a model fails or exhausts mid-request, automatically fails over to another configured provider and notifies the user with a brief reason and expandable error details.
 7. **\$0 Daily Automation**: Automated morning cron via **GitHub Actions** (`--action=daily_brief` processes new `/start`/`/stop` registrations, ingests news, generates the brief, and delivers to all active users).
 
 ---
@@ -100,7 +103,7 @@ Share the simple user guide with anyone you want to subscribe: **[USER_ONBOARDIN
 1. Push this repository to a GitHub repo (`.gitignore` protects `.env` and recovery files automatically).
 2. Deploy the web chat app for free on **Render**:
    - Go to [https://dashboard.render.com/](https://dashboard.render.com/) → **New +** → **Blueprint** → select your GitHub repo (`render.yaml` configures everything automatically on the Free plan!).
-   - Fill in your secret env vars (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) and copy your live Render URL (e.g., `https://ai-news-copilot.onrender.com`).
+   - Fill in your secret env vars (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) and optional daily chat caps (`GEMINI_DAILY_LIMIT=200`, `GROQ_DAILY_LIMIT=200`, `OPENROUTER_DAILY_LIMIT=150`), then copy your live Render URL (e.g., `https://ai-news-copilot.onrender.com`).
 3. Turn on the **8:00 AM Daily Telegram Schedule** in GitHub:
    - In GitHub: **Settings → Secrets and variables → Actions**, add:
      - `GEMINI_API_KEY` (and optionally `GROQ_API_KEY`, `OPENROUTER_API_KEY`)

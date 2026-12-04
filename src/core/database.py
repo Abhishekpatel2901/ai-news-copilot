@@ -92,6 +92,21 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_users_active ON users(is_active)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_users_chat_id ON users(telegram_chat_id)")
 
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS provider_usage (
+                    date TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    requests_used INTEGER DEFAULT 0,
+                    daily_limit INTEGER NOT NULL,
+                    api_remaining INTEGER,
+                    api_limit INTEGER,
+                    exhausted INTEGER DEFAULT 0,
+                    last_error TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (date, provider)
+                )
+            """)
+
             conn.commit()
 
     def article_exists(self, url: str) -> bool:
@@ -494,5 +509,138 @@ class Database:
             cursor.execute("SELECT COUNT(*) as with_chat FROM users WHERE telegram_chat_id IS NOT NULL AND telegram_chat_id != ''")
             with_chat = cursor.fetchone()["with_chat"]
             return {"total": total, "active": active, "connected": with_chat}
+
+    # ==================== Provider Quota Tracking ====================
+
+    def _compute_quota_view(self, provider: str, default_limit: int, date_str: str, row: Optional[sqlite3.Row]) -> Dict[str, Any]:
+        limit_val = max(0, int(default_limit))
+        if not row:
+            return {
+                "provider": provider,
+                "date": date_str,
+                "used": 0,
+                "limit": limit_val,
+                "remaining": limit_val,
+                "api_remaining": None,
+                "api_limit": None,
+                "exhausted": limit_val <= 0,
+                "last_error": None,
+            }
+
+        used = int(row["requests_used"] or 0)
+        app_remaining = max(0, limit_val - used)
+        api_rem = row["api_remaining"]
+        api_lim = row["api_limit"]
+
+        # Tightest bound between app daily cap and upstream rate-limit header (if reported)
+        remaining = min(app_remaining, int(api_rem)) if api_rem is not None else app_remaining
+        exhausted = bool(row["exhausted"]) or remaining <= 0
+        if exhausted:
+            remaining = 0
+
+        return {
+            "provider": provider,
+            "date": date_str,
+            "used": used,
+            "limit": limit_val,
+            "remaining": remaining,
+            "api_remaining": api_rem,
+            "api_limit": api_lim,
+            "exhausted": exhausted,
+            "last_error": row["last_error"],
+        }
+
+    def get_provider_quota(self, provider: str, default_limit: int, date_str: Optional[str] = None) -> Dict[str, Any]:
+        """Return today's tracked usage and remaining quota for a provider."""
+        target_date = date_str or datetime.utcnow().strftime("%Y-%m-%d")
+        norm_provider = (provider or "").lower().strip()
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM provider_usage WHERE date = ? AND provider = ?",
+                (target_date, norm_provider),
+            )
+            row = cursor.fetchone()
+            return self._compute_quota_view(norm_provider, default_limit, target_date, row)
+
+    def get_all_provider_quotas(self, limits: Dict[str, int], date_str: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+        """Return tracked usage and remaining quota for all configured providers."""
+        target_date = date_str or datetime.utcnow().strftime("%Y-%m-%d")
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM provider_usage WHERE date = ?", (target_date,))
+            rows = {r["provider"]: r for r in cursor.fetchall()}
+        return {
+            prov: self._compute_quota_view(prov, lim, target_date, rows.get(prov))
+            for prov, lim in limits.items()
+        }
+
+    def record_provider_success(
+        self,
+        provider: str,
+        default_limit: int,
+        api_remaining: Optional[int] = None,
+        api_limit: Optional[int] = None,
+        date_str: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Increment daily request counter for a provider and record any upstream remaining headers."""
+        target_date = date_str or datetime.utcnow().strftime("%Y-%m-%d")
+        norm_provider = (provider or "").lower().strip()
+        now_iso = datetime.utcnow().isoformat()
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO provider_usage (
+                    date, provider, requests_used, daily_limit, api_remaining, api_limit, exhausted, last_error, updated_at
+                ) VALUES (?, ?, 1, ?, ?, ?, 0, NULL, ?)
+                ON CONFLICT(date, provider) DO UPDATE SET
+                    requests_used = provider_usage.requests_used + 1,
+                    daily_limit = excluded.daily_limit,
+                    api_remaining = COALESCE(excluded.api_remaining, provider_usage.api_remaining),
+                    api_limit = COALESCE(excluded.api_limit, provider_usage.api_limit),
+                    exhausted = CASE
+                        WHEN (provider_usage.requests_used + 1) >= excluded.daily_limit THEN 1
+                        WHEN excluded.api_remaining IS NOT NULL AND excluded.api_remaining <= 0 THEN 1
+                        ELSE 0
+                    END,
+                    last_error = NULL,
+                    updated_at = excluded.updated_at
+                """,
+                (target_date, norm_provider, int(default_limit), api_remaining, api_limit, now_iso),
+            )
+            conn.commit()
+        return self.get_provider_quota(norm_provider, default_limit, target_date)
+
+    def record_provider_error(
+        self,
+        provider: str,
+        default_limit: int,
+        error_msg: str,
+        is_exhausted: bool = False,
+        date_str: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Record an error or quota exhaustion event for a provider."""
+        target_date = date_str or datetime.utcnow().strftime("%Y-%m-%d")
+        norm_provider = (provider or "").lower().strip()
+        now_iso = datetime.utcnow().isoformat()
+        clean_err = (error_msg or "")[:1000]
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO provider_usage (
+                    date, provider, requests_used, daily_limit, exhausted, last_error, updated_at
+                ) VALUES (?, ?, 0, ?, ?, ?, ?)
+                ON CONFLICT(date, provider) DO UPDATE SET
+                    daily_limit = excluded.daily_limit,
+                    exhausted = CASE WHEN excluded.exhausted = 1 THEN 1 ELSE provider_usage.exhausted END,
+                    last_error = excluded.last_error,
+                    updated_at = excluded.updated_at
+                """,
+                (target_date, norm_provider, int(default_limit), 1 if is_exhausted else 0, clean_err, now_iso),
+            )
+            conn.commit()
+        return self.get_provider_quota(norm_provider, default_limit, target_date)
 
 db = Database()

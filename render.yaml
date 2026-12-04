@@ -21,6 +21,12 @@ services:
         value: "openai/gpt-oss-120b"
       - key: OPENROUTER_MODEL
         value: "google/gemma-4-31b-it:free"
+      - key: GEMINI_DAILY_LIMIT
+        value: "200"
+      - key: GROQ_DAILY_LIMIT
+        value: "200"
+      - key: OPENROUTER_DAILY_LIMIT
+        value: "150"
       - key: GEMINI_API_KEY
         sync: false
       - key: GROQ_API_KEY

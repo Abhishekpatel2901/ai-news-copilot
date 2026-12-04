@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from src.core.config import config
 from src.core.database import db
-from src.core.llm import get_available_models
+from src.core.llm import get_available_models, AllProvidersFailedError
 from src.core.rag import rag
 from src.core.registration import handle_telegram_command
 from src.delivery.telegram_sender import telegram_sender
@@ -102,7 +102,7 @@ async def chat_page(request: Request, date: Optional[str] = Query(None)):
         articles = db.get_articles_by_digest_date(target_date)
 
     history_dates = _get_history_dates(limit=30)
-    models = get_available_models()
+    models = get_available_models(database=db)
 
     return templates.TemplateResponse(
         request=request,
@@ -121,10 +121,10 @@ async def chat_page(request: Request, date: Optional[str] = Query(None)):
 
 @app.get("/api/models")
 async def list_models():
-    """Return the 3 free-tier LLM options and configuration status."""
+    """Return the 3 free-tier LLM options, config status, and remaining daily quota."""
     return {
         "default_provider": config.LLM_PROVIDER,
-        "models": get_available_models(),
+        "models": get_available_models(database=db),
     }
 
 
@@ -156,28 +156,77 @@ async def get_history():
 
 @app.post("/api/chat")
 async def chat_endpoint(payload: ChatRequest):
-    """Deep-dive RAG chat endpoint supporting per-request model provider selection."""
+    """Deep-dive RAG chat endpoint with quota tracking, switch prompts, and auto-failover."""
     if not payload.message.strip():
         raise HTTPException(status_code=400, detail="Message cannot be empty")
+
+    chosen_provider = (payload.provider or config.LLM_PROVIDER or "gemini").lower().strip()
+    models = get_available_models(database=db)
+    models_by_id = {m["id"]: m for m in models}
+    chosen_meta = models_by_id.get(chosen_provider)
+
+    if chosen_meta and chosen_meta["quota"]["exhausted"]:
+        alternatives = [
+            m for m in models
+            if m["id"] != chosen_provider and m["configured"] and not m["quota"]["exhausted"]
+        ]
+        return JSONResponse(
+            status_code=429,
+            content={
+                "error_code": "MODEL_EXHAUSTED",
+                "detail": f"{chosen_meta['name']} has reached its daily limit.",
+                "requested_provider": chosen_provider,
+                "requested_provider_name": chosen_meta["name"],
+                "available_alternatives": alternatives,
+                "models": models,
+            },
+        )
 
     history_dicts = [{"role": m.role, "content": m.content} for m in (payload.history or [])]
 
     try:
-        response_data = rag.answer_question(
+        response_data = await asyncio.to_thread(
+            rag.answer_question,
             question=payload.message,
             digest_date=payload.date,
             chat_history=history_dicts,
-            provider=payload.provider,
+            provider=chosen_provider,
+            database=db,
         )
         return {
             "reply": response_data["answer"],
             "sources": response_data.get("sources", []),
-            "provider": response_data.get("provider", config.LLM_PROVIDER),
+            "provider": response_data.get("provider", chosen_provider),
+            "provider_name": response_data.get("provider_name"),
+            "requested_provider": response_data.get("requested_provider", chosen_provider),
+            "requested_provider_name": response_data.get("requested_provider_name"),
+            "fallback_used": response_data.get("fallback_used", False),
+            "fallback_reason_brief": response_data.get("fallback_reason_brief"),
+            "fallback_error_detail": response_data.get("fallback_error_detail"),
+            "models": get_available_models(database=db),
         }
+    except AllProvidersFailedError as e:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error_code": "ALL_MODELS_FAILED",
+                "reply": f"All configured AI models failed: {e.brief}",
+                "error_brief": e.brief,
+                "error_detail": e.detail,
+                "sources": [],
+                "models": get_available_models(database=db),
+            },
+        )
     except Exception as e:
         return JSONResponse(
             status_code=500,
-            content={"reply": f"Sorry, I encountered an error processing your request: {str(e)}", "sources": []},
+            content={
+                "reply": f"Sorry, I encountered an error processing your request: {str(e)}",
+                "error_brief": "Unexpected server error",
+                "error_detail": str(e),
+                "sources": [],
+                "models": get_available_models(database=db),
+            },
         )
 
 

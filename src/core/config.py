@@ -25,6 +25,19 @@ class Config:
     OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "")
     OPENROUTER_MODEL: str = os.getenv("OPENROUTER_MODEL", "google/gemma-4-31b-it:free")
 
+    # Daily Chat Quota Limits per Provider (protects personal API keys)
+    GEMINI_DAILY_LIMIT: int = int(os.getenv("GEMINI_DAILY_LIMIT", "200"))
+    GROQ_DAILY_LIMIT: int = int(os.getenv("GROQ_DAILY_LIMIT", "200"))
+    OPENROUTER_DAILY_LIMIT: int = int(os.getenv("OPENROUTER_DAILY_LIMIT", "150"))
+
+    @classmethod
+    def get_daily_limit(cls, provider: str) -> int:
+        return {
+            "gemini": cls.GEMINI_DAILY_LIMIT,
+            "groq": cls.GROQ_DAILY_LIMIT,
+            "openrouter": cls.OPENROUTER_DAILY_LIMIT,
+        }.get((provider or "").lower().strip(), 200)
+
     # Telegram Bot Settings
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
     TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
