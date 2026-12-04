@@ -277,12 +277,19 @@ def run_process_registrations():
     logger.info(f"Registration summary: {registered} new, {reactivated} reactivated, {deactivated} deactivated")
 
 
-async def run_daily_brief():
+async def run_daily_brief(skip_if_sent: bool = False):
     """End-to-end scheduled pipeline: Register -> Ingest -> Summarize -> Multi-User Dispatch."""
     logger.info("Starting Daily AI Brief pipeline run...")
     run_process_registrations()
-    await run_ingestion()
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    if skip_if_sent:
+        existing = db.get_daily_digest(today_str)
+        if existing and existing.get("sent_to_whatsapp"):
+            logger.info(f"Daily brief for {today_str} was already sent. Skipping duplicate run.")
+            return
+
+    await run_ingestion()
     run_generate_digest(today_str)
     run_send_telegram(today_str)
     stats = db.get_user_count()
@@ -359,6 +366,11 @@ def main():
         default=None,
         help="Target date in YYYY-MM-DD format (defaults to today)",
     )
+    parser.add_argument(
+        "--skip-if-sent",
+        action="store_true",
+        help="Skip daily_brief if today's digest was already delivered",
+    )
 
     args = parser.parse_args()
 
@@ -375,7 +387,7 @@ def main():
     elif args.action == "setup":
         run_interactive_setup()
     elif args.action == "daily_brief":
-        asyncio.run(run_daily_brief())
+        asyncio.run(run_daily_brief(skip_if_sent=args.skip_if_sent))
     elif args.action == "serve":
         run_server()
 

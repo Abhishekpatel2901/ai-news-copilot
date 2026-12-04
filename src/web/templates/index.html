@@ -242,6 +242,22 @@
     const briefingToggleText = document.getElementById("briefingToggleText");
 
     if (toggleBriefingBtn && briefingContent) {
+      // Render clickable [Source](url) links, *bold*, and _italic_ inside the briefing preview
+      const rawBriefing = briefingContent.textContent || "";
+      const linkTokens = [];
+      const withTokens = rawBriefing.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s\)\n]+)\)/g, (_, label, url) => {
+        const idx = linkTokens.length;
+        linkTokens.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:text-indigo-300 underline underline-offset-2">${escapeHtml(label)}</a>`);
+        return `\u0000BLINK${idx}\u0000`;
+      });
+      let renderedBriefing = escapeHtml(withTokens)
+        .replace(/\*([^*\n]+)\*/g, '<strong class="text-slate-100">$1</strong>')
+        .replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>');
+      linkTokens.forEach((anchor, idx) => {
+        renderedBriefing = renderedBriefing.replace(`\u0000BLINK${idx}\u0000`, anchor);
+      });
+      briefingContent.innerHTML = renderedBriefing.trim();
+
       toggleBriefingBtn.addEventListener("click", () => {
         briefingContent.classList.toggle("hidden");
         const isHidden = briefingContent.classList.contains("hidden");

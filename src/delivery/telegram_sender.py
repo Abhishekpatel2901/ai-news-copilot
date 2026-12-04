@@ -11,12 +11,30 @@ TELEGRAM_API_BASE = "https://api.telegram.org"
 
 
 def markdown_to_telegram_html(text: str) -> str:
-    """Safely convert simple *bold* and _italic_ digest text into Telegram HTML."""
-    escaped = html.escape(text)
+    """Safely convert *bold*, _italic_, and [label](url) links into Telegram HTML."""
+    links = []
+
+    def _stash_link(match: re.Match) -> str:
+        label = html.escape(match.group(1))
+        url = html.escape(match.group(2), quote=True)
+        token = f"\x00LINK{len(links)}\x00"
+        links.append(f'<a href="{url}">{label}</a>')
+        return token
+
+    # Extract markdown links first so underscores/asterisks inside URLs aren't altered
+    with_placeholders = re.sub(
+        r"\[([^\]\n]+)\]\((https?://[^\s\)\n]+)\)",
+        _stash_link,
+        text,
+    )
+    escaped = html.escape(with_placeholders)
     # Convert *bold* (non-greedy, single line)
     escaped = re.sub(r"\*([^*\n]+)\*", r"<b>\1</b>", escaped)
-    # Convert _italic_ (only when surrounded by whitespace/line boundaries so URLs/underscores don't break)
+    # Convert _italic_ (only when surrounded by whitespace/line boundaries)
     escaped = re.sub(r"(?<!\w)_([^_\n]+)_(?!\w)", r"<i>\1</i>", escaped)
+
+    for idx, anchor in enumerate(links):
+        escaped = escaped.replace(f"\x00LINK{idx}\x00", anchor)
     return escaped
 
 

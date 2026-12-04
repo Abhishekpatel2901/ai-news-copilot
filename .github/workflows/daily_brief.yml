@@ -42,7 +42,11 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WEB_BASE_URL: ${{ secrets.WEB_BASE_URL || 'http://localhost:8000' }}
         run: |
-          python main.py --action daily_brief
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python main.py --action daily_brief --skip-if-sent
+          else
+            python main.py --action daily_brief
+          fi
 
       - name: Archive Daily News DB (Triggers Render Auto-Sync)
         run: |

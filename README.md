@@ -107,3 +107,15 @@ Share the simple user guide with anyone you want to subscribe: **[USER_ONBOARDIN
      - `TELEGRAM_CHAT_ID`
      - `WEB_BASE_URL` = your live Render URL (e.g., `https://ai-news-copilot.onrender.com`)
    - Every morning at 8:00 AM IST, GitHub Actions fetches the latest 24h AI news, sends your Telegram brief with a **clickable `[💬 Deep-Dive & Ask Past News]` button**, and commits the updated `data/news_archive.db` so Render auto-syncs with the new archive!
+4. **Guarantee Exact 8:00 AM IST Delivery (Recommended)**:
+   - GitHub Actions' built-in `schedule` cron can be delayed by 1–10+ hours during peak UTC load.
+   - To trigger delivery at **exact** 8:00 AM IST every day for free using [cron-job.org](https://cron-job.org/):
+     - **Option A (Recommended — triggers GitHub Actions immediately & persists DB):**
+       Create a daily `08:00 Asia/Kolkata` `POST` job to:
+       `https://api.github.com/repos/<owner>/<repo>/actions/workflows/daily_brief.yml/dispatches`
+       with headers `Authorization: Bearer <GITHUB_PAT>` and `Accept: application/vnd.github+json`, and JSON body `{"ref":"main"}`.
+     - **Option B (Triggers Render directly):**
+       Create a daily `08:00 Asia/Kolkata` `POST` job to:
+       `https://ai-news-copilot.onrender.com/api/jobs/daily-brief`
+       with header `X-Cron-Secret: <your CRON_SECRET>` (returns `202 Accepted` immediately so it never times out).
+   - GitHub's scheduled cron passes `--skip-if-sent`, so it acts as a backup without sending duplicate messages.

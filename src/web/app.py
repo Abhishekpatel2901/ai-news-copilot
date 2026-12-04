@@ -1,17 +1,23 @@
+import asyncio
+import logging
+import threading
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, List
+import httpx
 from fastapi import FastAPI, Request, Query, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
-import uuid
-import httpx
 from pydantic import BaseModel
 from src.core.config import config
 from src.core.database import db
 from src.core.llm import get_available_models
 from src.core.rag import rag
 
+logger = logging.getLogger(__name__)
 app = FastAPI(title="AI News Copilot", version="1.0.0")
+_daily_brief_lock = threading.Lock()
 
 
 @app.get("/health")
@@ -220,15 +226,31 @@ async def user_stats():
 
 
 @app.post("/api/jobs/daily-brief")
-async def trigger_daily_brief(x_cron_secret: Optional[str] = Header(None)):
-    """Protected endpoint to trigger ingestion, digest, and Telegram send on demand."""
-    if not config.CRON_SECRET or x_cron_secret != config.CRON_SECRET:
+async def trigger_daily_brief(
+    x_cron_secret: Optional[str] = Header(None),
+    secret: Optional[str] = Query(None),
+    force: bool = Query(False),
+):
+    """Protected endpoint to trigger daily brief in the background (returns 202 immediately)."""
+    provided_secret = x_cron_secret or secret
+    if not config.CRON_SECRET or provided_secret != config.CRON_SECRET:
         raise HTTPException(status_code=401, detail="Invalid or missing X-Cron-Secret header")
 
-    from main import run_daily_brief
-    await run_daily_brief()
-    latest = db.get_latest_digest()
-    return {
-        "status": "completed",
-        "date": latest["date"] if latest else None,
-    }
+    if not _daily_brief_lock.acquire(blocking=False):
+        return JSONResponse(status_code=202, content={"status": "already_running"})
+
+    def _run_job():
+        from main import run_daily_brief
+        try:
+            asyncio.run(run_daily_brief(skip_if_sent=not force))
+        except Exception as e:
+            logger.exception(f"Background daily brief job failed: {e}")
+        finally:
+            _daily_brief_lock.release()
+
+    threading.Thread(target=_run_job, daemon=True).start()
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return JSONResponse(
+        status_code=202,
+        content={"status": "started", "date": today_str},
+    )
