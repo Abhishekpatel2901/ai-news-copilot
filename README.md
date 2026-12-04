@@ -11,13 +11,14 @@ An automated system that fetches the last 24 hours of AI news, generates a conci
    - Tech News RSS (TechCrunch AI, VentureBeat, Ars Technica, The Verge, MIT Tech Review)
    - Community & Research (Hacker News, Hugging Face Daily Papers, arXiv, Reddit)
 2. **AI Impact Scoring & Summarization**: Ranks candidate stories (1–10) and writes a punchy daily digest.
-3. **Free Telegram Delivery**: Sends formatted digests directly to your Telegram with zero per-message fees, zero template approvals, and an automatic clickable button when hosted on HTTPS.
-4. **Interactive Web Chat Window (RAG)**:
+3. **Free Telegram Delivery (Single & Multi-User)**: Sends formatted digests directly to your Telegram with zero per-message fees, zero template approvals, an automatic clickable deep-dive button on HTTPS, and multi-user broadcast delivery.
+4. **Self-Service User Onboarding (`/signup` + `/start`)**: Share a single `/signup` link where new users enter their name and Telegram username, then open your bot and tap `/start` to auto-register (and `/stop` anytime to unsubscribe).
+5. **Interactive Web Chat Window (RAG)**:
    - Opens via `/chat?date=YYYY-MM-DD` with today's digest preloaded.
    - One-click suggestion chips for fast deep dives.
    - Persistent SQLite + ChromaDB vector store for querying past AI news with source citations.
-5. **Pluggable Free LLM Providers**: Defaults to **Google Gemini** (`gemini-3.5-flash` with automatic multi-model failover), with optional support for **Groq** and **OpenRouter**.
-6. **\$0 Daily Automation**: Automated morning cron via **GitHub Actions**.
+6. **Pluggable Free LLM Providers**: Defaults to **Google Gemini** (`gemini-3.5-flash` with automatic multi-model failover), with optional support for **Groq** and **OpenRouter**.
+7. **\$0 Daily Automation**: Automated morning cron via **GitHub Actions** (`--action=daily_brief` processes new `/start`/`/stop` registrations, ingests news, generates the brief, and delivers to all active users).
 
 ---
 
@@ -65,15 +66,29 @@ Paste the printed `TELEGRAM_CHAT_ID=...` line into `.env`.
   ```powershell
   python main.py --action=send
   ```
-* **Run full daily pipeline (Ingest → Digest → Send):**
+* **Process Telegram `/start` & `/stop` user registrations:**
+  ```powershell
+  python main.py --action=register
+  ```
+* **Run full daily pipeline (Register → Ingest → Digest → Multi-User Send):**
   ```powershell
   python main.py --action=daily_brief
   ```
-* **Start the Web Chat Server:**
+* **Start the Web Chat & Signup Server:**
   ```powershell
   python main.py --action=serve
   ```
-  Open [http://localhost:8000/chat](http://localhost:8000/chat).
+  Open [http://localhost:8000/chat](http://localhost:8000/chat) for chat or [http://localhost:8000/signup](http://localhost:8000/signup) for user onboarding.
+
+---
+
+## 👥 Multi-User Onboarding Flow
+
+1. Share your hosted signup link: `https://<your-app-domain>/signup` (e.g. `https://ai-news-copilot.onrender.com/signup`).
+2. Users enter their **Name** and **Telegram Username** (`POST /api/signup`).
+3. On the confirmation screen, they click **Open `@YourBot` on Telegram** and send `/start`.
+4. Before each daily brief (or when running `python main.py --action=register`), the bot polls Telegram updates, links/registers new users in the SQLite `users` table, sends a welcome message, and includes them in daily delivery. Users can send `/stop` anytime to unsubscribe.
+5. Check subscriber counts anytime via `GET /api/users/stats`.
 
 ---
 

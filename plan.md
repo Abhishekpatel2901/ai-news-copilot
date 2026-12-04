@@ -49,3 +49,10 @@ An automated system that fetches the last 24 hours of AI news, generates a conci
 - [x] Verified Step 2 upgrades (3-model switcher, past date switcher, dynamic story chips)
 - [x] Verified all 3 free LLM providers live (Gemini, Groq `openai/gpt-oss-120b`, OpenRouter `:free` with auto-failover)
 - [x] **Step 3 Deployed:** Live on Render (`https://ai-news-copilot.onrender.com`) with `200 OK`, all 3 free AI models active, and ready for GitHub Actions daily 8:00 AM IST Telegram cron!
+
+### Phase 6: Multi-User Scaling (Phase 1 MVP)
+- [x] Added `users` table and user CRUD/status methods in `src/core/database.py` (with `NULL`-safe `telegram_chat_id` uniqueness and case-insensitive username matching)
+- [x] Added `/start` and `/stop` polling, welcome messages, and unsubscribe confirmations in `src/delivery/telegram_sender.py`
+- [x] Added `/signup` web form (`src/web/templates/signup.html`), `POST /api/signup`, and `GET /api/users/stats` in `src/web/app.py`
+- [x] Updated `main.py` (`--action=register`, `run_process_registrations`, and multi-recipient `run_send_telegram` with `.env` fallback) and `.github/workflows/daily_brief.yml`
+- [x] Added and verified multi-user unit tests in `tests/test_multiuser.py`
