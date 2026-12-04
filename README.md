@@ -25,6 +25,23 @@ An automated system that fetches the last 24 hours of AI news, generates a conci
 
 ---
 
+## 🔄 Chat Architecture & Communication Flow
+
+```mermaid
+flowchart TD
+    UI["Browser UI (/chat)"] -->|"POST /api/chat (message, date, model, history)"| API["FastAPI Server (src/web/app.py)"]
+    API --> QCheck{"Selected Model<br/>Quota Left?"}
+    QCheck -->|"Exhausted (429)"| Switch["Prompt User to Switch Model<br/>(1-Click Retry)"]
+    QCheck -->|"Available"| RAG["RAG Service (src/core/rag.py)<br/>Fetch Digest + Top 5 Archive Matches"]
+    RAG -->|"Prompt + Context + Last 6 Turns"| LLM["LLM Failover Harness (src/core/llm.py)<br/>Gemini / Groq / OpenRouter"]
+    LLM -->|"Success"| DB["Update provider_usage in SQLite<br/>(requests_used + rate-limit headers)"]
+    LLM -->|"Error or 429 Mid-Request"| Failover["Auto-Switch to Next<br/>Configured Provider"]
+    Failover -->|"Success"| DB
+    DB -->|"Reply + Sources + Remaining Quota + Failover Notice"| UI
+```
+
+---
+
 ## 🚀 Quick Setup
 
 ### 1. Create Your Free Telegram Bot (1 Minute)
