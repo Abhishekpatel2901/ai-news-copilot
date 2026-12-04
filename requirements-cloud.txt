@@ -1,5 +1,5 @@
 # Lightweight dependencies for cloud hosting (Render 512MB Free Tier / GitHub Actions)
-fastapi>=0.115.0
+fastapi>=0.115.0,<0.130.0
 uvicorn>=0.30.0
 pydantic>=2.8.0
 python-dotenv>=1.0.1

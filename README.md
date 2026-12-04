@@ -84,6 +84,8 @@ Paste the printed `TELEGRAM_CHAT_ID=...` line into `.env`.
 
 ## 👥 Multi-User Onboarding Flow
 
+Share the simple user guide with anyone you want to subscribe: **[USER_ONBOARDING.md](USER_ONBOARDING.md)**.
+
 1. Share your hosted signup link: `https://<your-app-domain>/signup` (e.g. `https://ai-news-copilot.onrender.com/signup`).
 2. Users enter their **Name** and **Telegram Username** (`POST /api/signup`).
 3. On the confirmation screen, they click **Open `@YourBot` on Telegram** and send `/start`.
