@@ -80,9 +80,15 @@ class Database:
                     timezone TEXT DEFAULT 'Asia/Kolkata',
                     is_active INTEGER DEFAULT 1,
                     created_at TEXT NOT NULL,
+                    updated_at TEXT,
                     last_delivered_at TEXT
                 )
             """)
+            # Safe schema migration for existing DBs missing updated_at
+            cursor.execute("PRAGMA table_info(users)")
+            user_cols = {row["name"] for row in cursor.fetchall()}
+            if "updated_at" not in user_cols:
+                cursor.execute("ALTER TABLE users ADD COLUMN updated_at TEXT")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_users_active ON users(is_active)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_users_chat_id ON users(telegram_chat_id)")
 
@@ -285,17 +291,18 @@ class Database:
             topics = ["AI"]
         clean_username = (telegram_username or "").strip().lstrip("@")
         clean_chat_id = (telegram_chat_id or "").strip() or None
+        now_iso = datetime.utcnow().isoformat()
         with self.get_connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute("""
                     INSERT OR REPLACE INTO users (
                         id, name, telegram_username, telegram_chat_id,
-                        topics, is_active, created_at
-                    ) VALUES (?, ?, ?, ?, ?, 1, ?)
+                        topics, is_active, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
                 """, (
                     user_id, name.strip(), clean_username, clean_chat_id,
-                    json.dumps(topics), datetime.utcnow().isoformat()
+                    json.dumps(topics), now_iso, now_iso
                 ))
                 conn.commit()
                 return True
@@ -348,34 +355,125 @@ class Database:
     def update_user_chat_id(self, telegram_username: str, chat_id: str) -> bool:
         """Link a user's Telegram chat ID by username (case-insensitive) and mark active."""
         clean_username = (telegram_username or "").strip().lstrip("@")
+        now_iso = datetime.utcnow().isoformat()
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE users SET telegram_chat_id = ?, is_active = 1 WHERE LOWER(telegram_username) = LOWER(?)",
-                (chat_id, clean_username)
+                "UPDATE users SET telegram_chat_id = ?, is_active = 1, updated_at = ? WHERE LOWER(telegram_username) = LOWER(?)",
+                (chat_id, now_iso, clean_username)
             )
             conn.commit()
             return cursor.rowcount > 0
 
     def deactivate_user(self, chat_id: str) -> bool:
+        """Mark a user inactive when they send /stop."""
+        now_iso = datetime.utcnow().isoformat()
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE users SET is_active = 0 WHERE telegram_chat_id = ?",
-                (chat_id,)
+                "UPDATE users SET is_active = 0, updated_at = ? WHERE telegram_chat_id = ?",
+                (now_iso, chat_id)
             )
             conn.commit()
             return cursor.rowcount > 0
 
     def reactivate_user(self, chat_id: str) -> bool:
+        """Mark a user active again when they send /start."""
+        now_iso = datetime.utcnow().isoformat()
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE users SET is_active = 1 WHERE telegram_chat_id = ?",
-                (chat_id,)
+                "UPDATE users SET is_active = 1, updated_at = ? WHERE telegram_chat_id = ?",
+                (now_iso, chat_id)
             )
             conn.commit()
             return cursor.rowcount > 0
+
+    def get_all_users(self) -> List[Dict[str, Any]]:
+        """Return all users (active and inactive) for sync/export."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM users ORDER BY created_at")
+            users = []
+            for row in cursor.fetchall():
+                data = dict(row)
+                data["topics"] = json.loads(data["topics"])
+                users.append(data)
+            return users
+
+    def merge_users(self, remote_users: List[Dict[str, Any]]) -> int:
+        """Merge remote user records into local DB, preferring newer updated_at timestamps."""
+        merged = 0
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            for u in remote_users:
+                chat_id = (u.get("telegram_chat_id") or "").strip() or None
+                username = (u.get("telegram_username") or "").strip().lstrip("@")
+                uid = u.get("id")
+                if not uid:
+                    continue
+
+                # Match existing local record by chat_id, id, or username
+                existing = None
+                if chat_id:
+                    cursor.execute("SELECT * FROM users WHERE telegram_chat_id = ?", (chat_id,))
+                    existing = cursor.fetchone()
+                if not existing:
+                    cursor.execute("SELECT * FROM users WHERE id = ?", (uid,))
+                    existing = cursor.fetchone()
+                if not existing and username:
+                    cursor.execute("SELECT * FROM users WHERE LOWER(telegram_username) = LOWER(?)", (username,))
+                    existing = cursor.fetchone()
+
+                topics_val = u.get("topics")
+                topics_json = json.dumps(topics_val if isinstance(topics_val, list) else ["AI"])
+                remote_updated = u.get("updated_at") or u.get("created_at") or ""
+
+                if not existing:
+                    cursor.execute("""
+                        INSERT INTO users (
+                            id, name, telegram_username, telegram_chat_id,
+                            topics, delivery_time, timezone, is_active,
+                            created_at, updated_at, last_delivered_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        uid,
+                        (u.get("name") or username or "User").strip(),
+                        username,
+                        chat_id,
+                        topics_json,
+                        u.get("delivery_time") or "08:00",
+                        u.get("timezone") or "Asia/Kolkata",
+                        int(u.get("is_active", 1)),
+                        u.get("created_at") or datetime.utcnow().isoformat(),
+                        remote_updated,
+                        u.get("last_delivered_at"),
+                    ))
+                    merged += 1
+                else:
+                    local_updated = existing["updated_at"] or existing["created_at"] or ""
+                    if remote_updated >= local_updated:
+                        cursor.execute("""
+                            UPDATE users SET
+                                name = ?,
+                                telegram_username = COALESCE(NULLIF(?, ''), telegram_username),
+                                telegram_chat_id = COALESCE(?, telegram_chat_id),
+                                topics = ?,
+                                is_active = ?,
+                                updated_at = ?
+                            WHERE id = ?
+                        """, (
+                            (u.get("name") or existing["name"]).strip(),
+                            username,
+                            chat_id,
+                            topics_json,
+                            int(u.get("is_active", existing["is_active"])),
+                            remote_updated,
+                            existing["id"],
+                        ))
+                        merged += 1
+            conn.commit()
+        return merged
 
     def update_user_delivery(self, chat_id: str) -> None:
         with self.get_connection() as conn:

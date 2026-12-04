@@ -29,8 +29,12 @@ class Config:
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
     TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
 
-    # Web App Settings (supports Render/Railway PORT env var)
-    WEB_BASE_URL: str = os.getenv("WEB_BASE_URL", "http://localhost:8000").rstrip("/")
+    # Web App Settings (supports Render/Railway PORT and RENDER_EXTERNAL_URL env vars)
+    WEB_BASE_URL: str = (
+        os.getenv("WEB_BASE_URL")
+        or os.getenv("RENDER_EXTERNAL_URL")
+        or "http://localhost:8000"
+    ).rstrip("/")
     WEB_HOST: str = os.getenv("WEB_HOST", "0.0.0.0")
     WEB_PORT: int = int(os.getenv("PORT", os.getenv("WEB_PORT", "8000")))
     CRON_SECRET: str = os.getenv("CRON_SECRET", "")

@@ -89,8 +89,9 @@ Share the simple user guide with anyone you want to subscribe: **[USER_ONBOARDIN
 1. Share your hosted signup link: `https://<your-app-domain>/signup` (e.g. `https://ai-news-copilot.onrender.com/signup`).
 2. Users enter their **Name** and **Telegram Username** (`POST /api/signup`).
 3. On the confirmation screen, they click **Open `@YourBot` on Telegram** and send `/start`.
-4. Before each daily brief (or when running `python main.py --action=register`), the bot polls Telegram updates, links/registers new users in the SQLite `users` table, sends a welcome message, and includes them in daily delivery. Users can send `/stop` anytime to unsubscribe.
-5. Check subscriber counts anytime via `GET /api/users/stats`.
+4. On Render (`https://...`), the app automatically registers a Telegram webhook (`/api/telegram/webhook`), so `/start` replies **immediately** with a welcome message and a **"💬 Open AI News Chat"** button (`/chat`). Users can also send `/latest`, `/chat`, or `/stop` anytime.
+5. Before each daily brief in GitHub Actions, `main.py` syncs live Render users via `/api/users/sync` (and falls back to `getUpdates` locally) so everyone stays persisted across deployments.
+6. Check subscriber counts anytime via `GET /api/users/stats`.
 
 ---
 

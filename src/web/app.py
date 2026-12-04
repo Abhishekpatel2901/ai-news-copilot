@@ -1,7 +1,10 @@
 import asyncio
+import hmac
 import logging
 import threading
 import uuid
+from collections import deque
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, List
@@ -14,10 +17,35 @@ from src.core.config import config
 from src.core.database import db
 from src.core.llm import get_available_models
 from src.core.rag import rag
+from src.core.registration import handle_telegram_command
+from src.delivery.telegram_sender import telegram_sender
 
 logger = logging.getLogger(__name__)
-app = FastAPI(title="AI News Copilot", version="1.0.0")
 _daily_brief_lock = threading.Lock()
+_recent_update_ids: deque = deque(maxlen=500)
+_update_ids_lock = threading.Lock()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Auto-register Telegram webhook on public HTTPS deployments for instant /start replies."""
+    base_url = config.WEB_BASE_URL
+    if (
+        base_url.startswith("https://")
+        and "localhost" not in base_url
+        and "127.0.0.1" not in base_url
+        and telegram_sender.is_token_configured()
+    ):
+        webhook_url = f"{base_url}/api/telegram/webhook"
+        threading.Thread(
+            target=telegram_sender.set_webhook,
+            args=(webhook_url,),
+            daemon=True,
+        ).start()
+    yield
+
+
+app = FastAPI(title="AI News Copilot", version="1.0.0", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -223,6 +251,59 @@ async def signup_user(payload: SignupRequest):
 async def user_stats():
     stats = db.get_user_count()
     return stats
+
+
+@app.get("/api/users/sync")
+async def export_users_for_sync(
+    x_cron_secret: Optional[str] = Header(None),
+    x_sync_token: Optional[str] = Header(None),
+):
+    """Protected endpoint allowing GitHub Actions to pull live Render signups/stops."""
+    expected_sync = telegram_sender.get_sync_token()
+    cron_ok = bool(config.CRON_SECRET and x_cron_secret and hmac.compare_digest(x_cron_secret, config.CRON_SECRET))
+    sync_ok = bool(expected_sync and x_sync_token and hmac.compare_digest(x_sync_token, expected_sync))
+    if not (cron_ok or sync_ok):
+        raise HTTPException(status_code=401, detail="Unauthorized sync request")
+    return {"users": db.get_all_users()}
+
+
+@app.post("/api/telegram/webhook")
+async def telegram_webhook(
+    request: Request,
+    x_telegram_bot_api_secret_token: Optional[str] = Header(None),
+):
+    """Handle Telegram bot commands (/start, /stop, /chat, /latest) instantaneously."""
+    expected_secret = telegram_sender.get_webhook_secret()
+    if expected_secret:
+        if not x_telegram_bot_api_secret_token or not hmac.compare_digest(
+            x_telegram_bot_api_secret_token, expected_secret
+        ):
+            raise HTTPException(status_code=403, detail="Invalid Telegram webhook secret")
+
+    update = await request.json()
+    update_id = update.get("update_id")
+    if update_id is not None:
+        with _update_ids_lock:
+            if update_id in _recent_update_ids:
+                return {"ok": True, "deduped": True}
+            _recent_update_ids.append(update_id)
+
+    msg = update.get("message") or update.get("edited_message") or {}
+    text = (msg.get("text") or "").strip()
+    chat = msg.get("chat") or {}
+    chat_id = str(chat.get("id") or "").strip()
+    if not chat_id or not text:
+        return {"ok": True, "ignored": True}
+
+    result = await asyncio.to_thread(
+        handle_telegram_command,
+        chat_id=chat_id,
+        username=chat.get("username", ""),
+        first_name=chat.get("first_name", ""),
+        command=text,
+        database=db,
+    )
+    return {"ok": True, **result}
 
 
 @app.post("/api/jobs/daily-brief")

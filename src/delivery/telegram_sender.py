@@ -1,3 +1,4 @@
+import hashlib
 import html
 import logging
 import re
@@ -152,6 +153,41 @@ class TelegramSender:
             logger.error(f"Failed to send Telegram message: {e}")
             return {"success": False, "error": str(e), "message_id": None}
 
+    def get_webhook_secret(self) -> str:
+        """Derive a deterministic secret token for Telegram webhook verification."""
+        if not self.is_token_configured():
+            return ""
+        return hashlib.sha256(f"webhook:{self.bot_token}".encode("utf-8")).hexdigest()[:32]
+
+    def get_sync_token(self) -> str:
+        """Derive a deterministic auth token for syncing users between Render and GitHub Actions."""
+        if not self.is_token_configured():
+            return ""
+        return hashlib.sha256(f"sync:{self.bot_token}".encode("utf-8")).hexdigest()
+
+    def set_webhook(self, webhook_url: str) -> bool:
+        """Register the Telegram bot webhook URL so /start replies instantaneously."""
+        if not self.is_token_configured() or not webhook_url.startswith("https://"):
+            return False
+        url = f"{TELEGRAM_API_BASE}/bot{self.bot_token}/setWebhook"
+        payload = {
+            "url": webhook_url,
+            "secret_token": self.get_webhook_secret(),
+            "allowed_updates": ["message", "edited_message"],
+        }
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(url, json=payload)
+                data = resp.json()
+                if resp.status_code == 200 and data.get("ok"):
+                    logger.info(f"Telegram webhook registered: {webhook_url}")
+                    return True
+                logger.warning(f"Telegram setWebhook failed: {data.get('description', resp.text)}")
+                return False
+        except Exception as e:
+            logger.warning(f"Error setting Telegram webhook: {e}")
+            return False
+
     def poll_new_starts(self) -> list:
         """Poll Telegram getUpdates for /start and /stop commands and acknowledge them."""
         if not self.is_token_configured():
@@ -162,6 +198,8 @@ class TelegramSender:
                 resp = client.get(url)
                 data = resp.json()
                 if not data.get("ok"):
+                    if resp.status_code == 409:
+                        logger.info("Telegram webhook is active; skipping getUpdates polling.")
                     return []
                 results = []
                 max_update_id = None
@@ -189,11 +227,39 @@ class TelegramSender:
             logger.error(f"Error polling Telegram updates: {e}")
             return []
 
-    def _send_text(self, chat_id: str, text: str) -> bool:
+    @staticmethod
+    def _build_chat_markup(chat_url: Optional[str]) -> Optional[Dict[str, Any]]:
+        if (
+            chat_url
+            and chat_url.startswith("https://")
+            and "localhost" not in chat_url
+            and "127.0.0.1" not in chat_url
+        ):
+            return {
+                "inline_keyboard": [
+                    [{"text": "\U0001f4ac Open AI News Chat", "url": chat_url}]
+                ]
+            }
+        return None
+
+    def _send_text(
+        self,
+        chat_id: str,
+        text: str,
+        reply_markup: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Send an HTML message to a Telegram chat with optional inline keyboard."""
         if not self.is_token_configured():
             return False
         url = f"{TELEGRAM_API_BASE}/bot{self.bot_token}/sendMessage"
-        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
         try:
             with httpx.Client(timeout=15.0) as client:
                 resp = client.post(url, json=payload)
@@ -202,18 +268,42 @@ class TelegramSender:
             logger.error(f"Error sending Telegram message to {chat_id}: {e}")
             return False
 
-    def send_welcome_message(self, chat_id: str) -> bool:
+    def send_welcome_message(self, chat_id: str, chat_url: Optional[str] = None) -> bool:
+        """Send instant welcome message with a link/button to the AI News Chat UI."""
+        target_chat_url = (chat_url or f"{config.WEB_BASE_URL}/chat").strip()
+        markup = self._build_chat_markup(target_chat_url)
+        chat_line = (
+            f"\n\U0001f4ac <b>Explore today's &amp; past AI news in the web chat:</b>\n"
+            f"<a href=\"{html.escape(target_chat_url, quote=True)}\">{html.escape(target_chat_url)}</a>\n"
+            if target_chat_url.startswith("http")
+            else ""
+        )
         text = (
             "\U0001f916 <b>Welcome to AI News Bot!</b>\n\n"
             "You're now registered to receive daily AI intelligence briefs!\n\n"
-            "\u2705 You'll receive a curated news digest every morning.\n\n"
+            "\u2705 You'll receive a curated news digest every morning."
+            f"{chat_line}\n"
             "<b>Commands:</b>\n"
+            "/latest \u2014 Get the latest AI news brief now\n"
+            "/chat \u2014 Get the AI News Chat link\n"
             "/stop \u2014 Pause daily briefs\n"
             "/start \u2014 Resume daily briefs"
         )
-        return self._send_text(chat_id, text)
+        return self._send_text(chat_id, text, reply_markup=markup)
+
+    def send_chat_link_message(self, chat_id: str, chat_url: Optional[str] = None) -> bool:
+        """Send the deep-dive web chat link to a user."""
+        target_chat_url = (chat_url or f"{config.WEB_BASE_URL}/chat").strip()
+        markup = self._build_chat_markup(target_chat_url)
+        text = (
+            "\U0001f4ac <b>AI News Copilot — Deep-Dive Chat</b>\n\n"
+            "Ask questions about today's briefing or search past AI news archives:\n"
+            f"<a href=\"{html.escape(target_chat_url, quote=True)}\">{html.escape(target_chat_url)}</a>"
+        )
+        return self._send_text(chat_id, text, reply_markup=markup)
 
     def send_stop_confirmation(self, chat_id: str) -> bool:
+        """Send unsubscribe confirmation."""
         text = (
             "\U0001f44b You've been unsubscribed from daily briefs.\n\n"
             "Send /start anytime to re-subscribe!"

@@ -79,7 +79,8 @@ def test_signup_api_and_pipeline():
                 sent_messages.append(chat_id or main_module.config.TELEGRAM_CHAT_ID)
                 return {"success": True, "message_id": f"msg-{chat_id}"}
 
-            with patch.object(main_module.telegram_sender, "poll_new_starts", return_value=fake_updates), \
+            with patch.object(main_module, "sync_users_from_web", return_value=0), \
+                 patch.object(main_module.telegram_sender, "poll_new_starts", return_value=fake_updates), \
                  patch.object(main_module.telegram_sender, "send_welcome_message", return_value=True) as mock_welcome, \
                  patch.object(main_module.telegram_sender, "send_stop_confirmation", return_value=True), \
                  patch.object(main_module.telegram_sender, "send_digest", side_effect=fake_send_digest):
@@ -96,7 +97,8 @@ def test_signup_api_and_pipeline():
                 assert "2002" in sent_messages
 
                 # Dana sends /stop -> only Charlie remains active
-                with patch.object(
+                with patch.object(main_module, "sync_users_from_web", return_value=0), \
+                     patch.object(
                     main_module.telegram_sender,
                     "poll_new_starts",
                     return_value=[{"chat_id": "2002", "username": "dana_k", "first_name": "Dana", "action": "stop"}],
@@ -165,6 +167,7 @@ def test_clickable_source_links_and_skip_if_sent():
             sid="multi:1",
         )
         with patch.object(main_module, "db", test_db), \
+             patch.object(main_module, "sync_users_from_web", return_value=0), \
              patch.object(main_module, "run_process_registrations") as mock_reg, \
              patch.object(main_module, "run_ingestion") as mock_ingest:
             asyncio.run(main_module.run_daily_brief(skip_if_sent=True))
@@ -172,8 +175,105 @@ def test_clickable_source_links_and_skip_if_sent():
             assert mock_ingest.call_count == 0
 
 
+def test_instant_webhook_and_user_sync():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        render_db = Database(db_path=str(Path(tmpdir) / "render.db"))
+        gh_db = Database(db_path=str(Path(tmpdir) / "gh.db"))
+
+        render_db.save_daily_digest(
+            date_str="2026-12-05",
+            digest_text="🤖 *DAILY AI INTELLIGENCE BRIEF*\nLatest item",
+            deep_dive_link="https://ai-news-copilot.onrender.com/chat?date=2026-12-05",
+            top_article_ids=["a1"],
+        )
+
+        with patch.object(web_app, "db", render_db), \
+             patch.object(web_app.telegram_sender, "get_webhook_secret", return_value="hook-secret-123"), \
+             patch.object(web_app.telegram_sender, "get_sync_token", return_value="sync-token-123"), \
+             patch.object(web_app.telegram_sender, "set_webhook", return_value=True), \
+             patch("src.core.registration.telegram_sender.send_welcome_message", return_value=True) as mock_welcome, \
+             patch("src.core.registration.telegram_sender.send_chat_link_message", return_value=True) as mock_chat_link, \
+             patch("src.core.registration.telegram_sender.send_stop_confirmation", return_value=True) as mock_stop, \
+             patch("src.core.registration.telegram_sender.send_digest", return_value={"success": True, "message_id": "99"}) as mock_latest:
+
+            client = TestClient(web_app.app)
+
+            # Invalid secret is rejected
+            bad_resp = client.post(
+                "/api/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": "wrong"},
+                json={"update_id": 1, "message": {"text": "/start", "chat": {"id": 5001, "username": "eve", "first_name": "Eve"}}},
+            )
+            assert bad_resp.status_code == 403
+
+            # Valid /start registers and sends instant welcome with chat link
+            start_resp = client.post(
+                "/api/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": "hook-secret-123"},
+                json={"update_id": 100, "message": {"text": "/start", "chat": {"id": 5001, "username": "eve", "first_name": "Eve"}}},
+            )
+            assert start_resp.status_code == 200
+            assert start_resp.json()["action"] == "registered"
+            assert mock_welcome.call_count == 1
+            assert "/chat" in mock_welcome.call_args.kwargs["chat_url"]
+
+            # Duplicate update_id is ignored cleanly
+            dup_resp = client.post(
+                "/api/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": "hook-secret-123"},
+                json={"update_id": 100, "message": {"text": "/start", "chat": {"id": 5001, "username": "eve", "first_name": "Eve"}}},
+            )
+            assert dup_resp.status_code == 200
+            assert dup_resp.json().get("deduped") is True
+            assert mock_welcome.call_count == 1
+
+            # /chat sends chat link
+            chat_resp = client.post(
+                "/api/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": "hook-secret-123"},
+                json={"update_id": 101, "message": {"text": "/chat", "chat": {"id": 5001, "username": "eve", "first_name": "Eve"}}},
+            )
+            assert chat_resp.status_code == 200
+            assert mock_chat_link.call_count == 1
+
+            # /latest sends latest digest
+            latest_resp = client.post(
+                "/api/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": "hook-secret-123"},
+                json={"update_id": 102, "message": {"text": "/latest", "chat": {"id": 5001, "username": "eve", "first_name": "Eve"}}},
+            )
+            assert latest_resp.status_code == 200
+            assert mock_latest.call_count == 1
+
+            # Sync endpoint requires auth
+            unauth_sync = client.get("/api/users/sync")
+            assert unauth_sync.status_code == 401
+
+            # Sync returns Render users and merges into GitHub DB
+            sync_resp = client.get("/api/users/sync", headers={"X-Sync-Token": "sync-token-123"})
+            assert sync_resp.status_code == 200
+            remote_users = sync_resp.json()["users"]
+            assert len(remote_users) == 1
+            assert gh_db.merge_users(remote_users) == 1
+            assert gh_db.get_user_by_chat_id("5001")["is_active"] == 1
+
+            # /stop on Render propagates via merge_users even if user was active in gh_db
+            stop_resp = client.post(
+                "/api/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": "hook-secret-123"},
+                json={"update_id": 103, "message": {"text": "/stop", "chat": {"id": 5001, "username": "eve", "first_name": "Eve"}}},
+            )
+            assert stop_resp.status_code == 200
+            assert mock_stop.call_count == 1
+
+            sync_resp2 = client.get("/api/users/sync", headers={"X-Sync-Token": "sync-token-123"})
+            gh_db.merge_users(sync_resp2.json()["users"])
+            assert gh_db.get_user_by_chat_id("5001")["is_active"] == 0
+
+
 if __name__ == "__main__":
     test_user_crud_and_linking()
     test_signup_api_and_pipeline()
     test_clickable_source_links_and_skip_if_sent()
+    test_instant_webhook_and_user_sync()
     print("ALL MULTI-USER TESTS PASSED!")

@@ -23,12 +23,14 @@ Open this link in your browser:
 2. Tap **Start** at the bottom of the Telegram chat (this sends `/start` to the bot).
 
 ✅ **You're all set!**
-You will receive a welcome message from the bot and start getting the Daily AI News Brief every morning (around **8:00 AM IST**).
+You will get an **instant welcome message** from the bot right away with a button to open the **AI News Chat** web UI, and you'll start receiving the Daily AI News Brief every morning.
 
 ---
 
 ## 🛠️ Managing Your Subscription
 
+* **Open the AI News Chat UI anytime:** Tap the **"💬 Open AI News Chat"** button in your welcome message, or send `/chat` to the bot.
+* **Read the latest brief right now:** Send `/latest` in the Telegram bot chat.
 * **Pause / Unsubscribe anytime:** Send `/stop` in the Telegram bot chat.
 * **Re-subscribe anytime:** Send `/start` in the Telegram bot chat.
 * **Deep-dive into stories or past news:** Tap the **"💬 Deep-Dive & Ask Past News"** button at the bottom of any daily brief.
@@ -37,7 +39,7 @@ You will receive a welcome message from the bot and start getting the Daily AI N
 
 ## ❓ Quick Troubleshooting
 
-* **Didn't get a welcome message right away?**
-  New `/start` activations are processed on the next scheduled daily run (8:00 AM IST) or when the admin triggers a manual sync. Once processed, you'll get the welcome message and all future daily briefs.
+* **Didn't get the instant welcome message after tapping Start?**
+  The free server may take 20–30 seconds to wake up—wait a moment or send `/start` once more.
 * **No Telegram button shown after clicking Sign Up?**
   Ask the person who invited you for the direct `@bot_username` link on Telegram, open it, and tap **Start**.

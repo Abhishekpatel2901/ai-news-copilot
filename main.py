@@ -30,6 +30,7 @@ from src.ingestion.sources import NewsFetcher
 from src.ingestion.scraper import scraper
 from src.ingestion.scorer import scorer
 from src.core.rag import rag
+from src.core.registration import handle_telegram_command
 from src.core.summarizer import summarizer
 from src.core.llm import get_available_models
 from src.delivery.telegram_sender import telegram_sender
@@ -226,55 +227,65 @@ def run_discover_telegram_id():
     print("=" * 45 + "\n")
 
 
+def sync_users_from_web() -> int:
+    """Pull live webhook registrations/unsubscribes from the hosted web app if configured."""
+    base_url = config.WEB_BASE_URL
+    if (
+        not base_url.startswith("https://")
+        or "localhost" in base_url
+        or "127.0.0.1" in base_url
+    ):
+        return 0
+
+    headers = {}
+    sync_token = telegram_sender.get_sync_token()
+    if sync_token:
+        headers["X-Sync-Token"] = sync_token
+    if config.CRON_SECRET:
+        headers["X-Cron-Secret"] = config.CRON_SECRET
+    if not headers:
+        return 0
+
+    sync_url = f"{base_url}/api/users/sync"
+    try:
+        import httpx
+        with httpx.Client(timeout=45.0) as client:
+            resp = client.get(sync_url, headers=headers)
+            if resp.status_code == 200:
+                remote_users = resp.json().get("users", [])
+                merged = db.merge_users(remote_users)
+                logger.info(f"Synced {len(remote_users)} user(s) from {base_url} ({merged} updated/added).")
+                return merged
+            logger.warning(f"User sync returned HTTP {resp.status_code}: {resp.text[:120]}")
+    except Exception as e:
+        logger.warning(f"Could not sync users from {sync_url}: {e}")
+    return 0
+
+
 def run_process_registrations():
-    """Poll Telegram for /start and /stop commands to register, link, or deactivate users."""
+    """Sync live web/webhook users and poll Telegram getUpdates (when webhook is not active)."""
+    sync_users_from_web()
     logger.info("Checking for new Telegram bot registrations...")
     updates = telegram_sender.poll_new_starts()
     if not updates:
         logger.info("No new registration commands found.")
         return
-    registered = 0
-    deactivated = 0
-    reactivated = 0
+    counts = {"registered": 0, "linked": 0, "reactivated": 0, "deactivated": 0}
     for update in updates:
-        chat_id = update["chat_id"]
-        username = update["username"]
-        first_name = update["first_name"] or username or "User"
-        if update["action"] == "start":
-            existing = db.get_user_by_chat_id(chat_id)
-            if existing and existing.get("is_active"):
-                logger.info(f"User {first_name} (@{username}) already registered and active.")
-                continue
-            elif existing and not existing.get("is_active"):
-                db.reactivate_user(chat_id)
-                telegram_sender.send_welcome_message(chat_id)
-                reactivated += 1
-                logger.info(f"Re-activated user {first_name} (@{username})")
-            else:
-                # Link pre-registered web signup user by Telegram username if present
-                by_username = db.get_user_by_username(username) if username else None
-                if by_username:
-                    db.update_user_chat_id(username, chat_id)
-                    telegram_sender.send_welcome_message(chat_id)
-                    registered += 1
-                    logger.info(f"Linked web signup user {by_username.get('name')} (@{username}), chat_id={chat_id}")
-                else:
-                    user_id = str(uuid.uuid4())
-                    db.add_user(
-                        user_id=user_id,
-                        name=first_name,
-                        telegram_username=username,
-                        telegram_chat_id=chat_id,
-                    )
-                    telegram_sender.send_welcome_message(chat_id)
-                    registered += 1
-                    logger.info(f"Registered new user: {first_name} (@{username}), chat_id={chat_id}")
-        elif update["action"] == "stop":
-            if db.deactivate_user(chat_id):
-                telegram_sender.send_stop_confirmation(chat_id)
-                deactivated += 1
-                logger.info(f"Deactivated user: {first_name} (@{username})")
-    logger.info(f"Registration summary: {registered} new, {reactivated} reactivated, {deactivated} deactivated")
+        res = handle_telegram_command(
+            chat_id=update["chat_id"],
+            username=update["username"],
+            first_name=update["first_name"],
+            command=update["action"],
+            database=db,
+        )
+        action = res.get("action")
+        if action in counts:
+            counts[action] += 1
+    logger.info(
+        f"Registration summary: {counts['registered'] + counts['linked']} new/linked, "
+        f"{counts['reactivated']} reactivated, {counts['deactivated']} deactivated"
+    )
 
 
 async def run_daily_brief(skip_if_sent: bool = False):
