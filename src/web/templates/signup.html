@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full bg-slate-950 text-slate-100">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI News Bot — Sign Up</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body class="min-h-full flex flex-col items-center justify-center bg-slate-950 text-slate-100 font-sans antialiased p-4">
+
+  <div class="w-full max-w-md space-y-6">
+    <!-- Logo & Title -->
+    <div class="text-center space-y-3">
+      <div class="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-tr from-indigo-600 to-violet-500 shadow-lg shadow-indigo-500/30 mx-auto">
+        <i data-lucide="bot" class="w-8 h-8 text-white"></i>
+      </div>
+      <h1 class="text-2xl font-bold text-white">AI News Bot</h1>
+      <p class="text-sm text-slate-400">Get a curated daily AI intelligence brief delivered to your Telegram.</p>
+    </div>
+
+    <!-- Signup Form Card -->
+    <div id="signupCard" class="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 space-y-5 shadow-xl">
+      <form id="signupForm" class="space-y-4">
+        <div>
+          <label for="nameInput" class="block text-sm font-medium text-slate-300 mb-1.5">Your Name</label>
+          <input type="text" id="nameInput" required placeholder="e.g. Rahul"
+            class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 transition">
+        </div>
+        <div>
+          <label for="usernameInput" class="block text-sm font-medium text-slate-300 mb-1.5">Telegram Username</label>
+          <div class="relative">
+            <span class="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 text-sm">@</span>
+            <input type="text" id="usernameInput" required placeholder="your_username"
+              class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-xl pl-8 pr-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 transition">
+          </div>
+        </div>
+        <div id="errorMsg" class="hidden text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2"></div>
+        <button type="submit" id="submitBtn"
+          class="w-full bg-indigo-600 hover:bg-indigo-500 active:scale-[0.98] text-white font-semibold rounded-xl px-4 py-3 text-sm shadow-lg shadow-indigo-600/30 transition flex items-center justify-center space-x-2">
+          <i data-lucide="user-plus" class="w-4 h-4"></i>
+          <span>Sign Up</span>
+        </button>
+      </form>
+      <p class="text-xs text-slate-500 text-center leading-relaxed">
+        After signing up, open our bot on Telegram and send <code class="bg-slate-800 px-1.5 py-0.5 rounded text-indigo-400">/start</code> to activate.
+      </p>
+    </div>
+
+    <!-- Success Card (hidden by default) -->
+    <div id="successCard" class="hidden bg-slate-900/90 border border-emerald-500/30 rounded-2xl p-6 space-y-4 shadow-xl">
+      <div class="text-center space-y-3">
+        <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-emerald-500/20 mx-auto">
+          <i data-lucide="check-circle" class="w-6 h-6 text-emerald-400"></i>
+        </div>
+        <h2 class="text-lg font-bold text-white">You're almost there!</h2>
+      </div>
+      <div class="space-y-3 text-sm">
+        <div class="flex items-center space-x-3 text-emerald-400">
+          <i data-lucide="check" class="w-4 h-4 flex-shrink-0"></i>
+          <span>Step 1: Signed up successfully</span>
+        </div>
+        <div class="flex items-start space-x-3 text-slate-300">
+          <i data-lucide="arrow-right" class="w-4 h-4 flex-shrink-0 mt-0.5 text-indigo-400"></i>
+          <div>
+            <span>Step 2: Open our Telegram bot and send </span>
+            <code class="bg-slate-800 px-1.5 py-0.5 rounded text-indigo-400">/start</code>
+          </div>
+        </div>
+      </div>
+      {% if bot_username %}
+      <a href="https://t.me/{{ bot_username }}" target="_blank"
+        class="block w-full bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl px-4 py-3 text-sm text-center shadow-lg shadow-indigo-600/30 transition">
+        Open @{{ bot_username }} on Telegram →
+      </a>
+      {% else %}
+      <p class="text-xs text-slate-500 text-center">Ask the admin for the Telegram bot link.</p>
+      {% endif %}
+    </div>
+
+    <!-- Back to chat link -->
+    <p class="text-center text-xs text-slate-500">
+      Already subscribed? <a href="/chat" class="text-indigo-400 hover:text-indigo-300 underline underline-offset-2">Go to AI News Chat →</a>
+    </p>
+  </div>
+
+  <script>
+    if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
+
+    const form = document.getElementById('signupForm');
+    const errorMsg = document.getElementById('errorMsg');
+    const signupCard = document.getElementById('signupCard');
+    const successCard = document.getElementById('successCard');
+    const submitBtn = document.getElementById('submitBtn');
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errorMsg.classList.add('hidden');
+      submitBtn.disabled = true;
+      submitBtn.innerHTML = '<span class="animate-pulse">Signing up...</span>';
+
+      const name = document.getElementById('nameInput').value.trim();
+      const telegram_username = document.getElementById('usernameInput').value.trim();
+
+      try {
+        const resp = await fetch('/api/signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, telegram_username }),
+        });
+        const data = await resp.json();
+
+        if (resp.ok) {
+          signupCard.classList.add('hidden');
+          successCard.classList.remove('hidden');
+          if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
+        } else {
+          errorMsg.textContent = data.detail || 'Something went wrong.';
+          errorMsg.classList.remove('hidden');
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = '<i data-lucide="user-plus" class="w-4 h-4"></i><span>Sign Up</span>';
+          if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
+        }
+      } catch (err) {
+        errorMsg.textContent = 'Connection error. Please try again.';
+        errorMsg.classList.remove('hidden');
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = '<i data-lucide="user-plus" class="w-4 h-4"></i><span>Sign Up</span>';
+        if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
+      }
+    });
+  </script>
+</body>
+</html>

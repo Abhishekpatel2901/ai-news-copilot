@@ -3,6 +3,8 @@ from typing import Optional, List
 from fastapi import FastAPI, Request, Query, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
+import uuid
+import httpx
 from pydantic import BaseModel
 from src.core.config import config
 from src.core.database import db
@@ -150,6 +152,71 @@ async def search_news(q: str = Query(..., min_length=2)):
     """Keyword search across historical news items."""
     results = db.search_articles(q, limit=10)
     return {"query": q, "results": results}
+
+
+class SignupRequest(BaseModel):
+    name: str
+    telegram_username: str
+
+
+@app.get("/signup", response_class=HTMLResponse)
+async def signup_page(request: Request):
+    """Render the user signup form with a direct Telegram bot link."""
+    bot_username = ""
+    if config.TELEGRAM_BOT_TOKEN and not config.TELEGRAM_BOT_TOKEN.startswith("your_"):
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.get(
+                    f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/getMe",
+                )
+            if resp.status_code == 200:
+                bot_data = resp.json()
+                bot_username = bot_data.get("result", {}).get("username", "")
+        except Exception:
+            pass
+    return templates.TemplateResponse(
+        request=request,
+        name="signup.html",
+        context={"bot_username": bot_username},
+    )
+
+
+@app.post("/api/signup")
+async def signup_user(payload: SignupRequest):
+    """Register or reactivate a user from the signup form."""
+    name = payload.name.strip()
+    username = payload.telegram_username.strip().lstrip("@")
+    if not name or not username:
+        raise HTTPException(status_code=400, detail="Name and Telegram username are required.")
+
+    existing = db.get_user_by_username(username)
+    if existing:
+        if not existing.get("is_active") and existing.get("telegram_chat_id"):
+            db.reactivate_user(existing["telegram_chat_id"])
+            return {
+                "status": "reactivated",
+                "message": f"Welcome back {name}! Your subscription for @{username} has been reactivated.",
+            }
+        return {
+            "status": "already_registered",
+            "message": f"@{username} is already registered! Just send /start to our bot on Telegram.",
+        }
+
+    user_id = str(uuid.uuid4())
+    success = db.add_user(user_id=user_id, name=name, telegram_username=username)
+    if success:
+        return {
+            "status": "success",
+            "message": f"Welcome {name}! Now open our Telegram bot and send /start to activate.",
+        }
+    else:
+        raise HTTPException(status_code=500, detail="Failed to register. Please try again.")
+
+
+@app.get("/api/users/stats")
+async def user_stats():
+    stats = db.get_user_count()
+    return stats
 
 
 @app.post("/api/jobs/daily-brief")

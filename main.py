@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import logging
 from datetime import datetime, timezone
+import uuid
 import uvicorn
 
 # Ensure UTF-8 output encoding for emojis on Windows console
@@ -123,7 +124,7 @@ def run_generate_digest(date_str: str = None):
 
 
 def run_send_telegram(date_str: str = None):
-    """Send latest or specified date's digest to Telegram."""
+    """Send latest or specified date's digest to all active registered users (and configured admin chat)."""
     if date_str:
         digest_record = db.get_daily_digest(date_str)
     else:
@@ -143,16 +144,51 @@ def run_send_telegram(date_str: str = None):
 
     message_body = digest_record["digest_text"]
     deep_dive_link = digest_record.get("deep_dive_link")
-    logger.info(f"Dispatching daily brief to Telegram chat {config.TELEGRAM_CHAT_ID}...")
-    res = telegram_sender.send_digest(message_body, deep_dive_link=deep_dive_link)
 
-    if res["success"]:
-        logger.info(f"Successfully delivered to Telegram! message_id: {res['message_id']}")
-        db.mark_digest_sent(date_str, res["message_id"])
-        return True
-    else:
-        logger.warning(f"Telegram delivery skipped or failed:\n{res.get('error')}")
+    users = db.get_active_users()
+    recipients = list(users)
+
+    # Keep delivering to configured TELEGRAM_CHAT_ID unless already tracked in users table
+    admin_chat_id = (config.TELEGRAM_CHAT_ID or "").strip()
+    if (
+        admin_chat_id
+        and not admin_chat_id.startswith("your_")
+        and db.get_user_by_chat_id(admin_chat_id) is None
+    ):
+        recipients.append({
+            "name": "Admin (.env)",
+            "telegram_chat_id": admin_chat_id,
+            "_env_fallback": True,
+        })
+
+    if not recipients:
+        logger.warning("No active Telegram recipients found.")
         return False
+
+    logger.info(f"Sending digest to {len(recipients)} recipient(s)...")
+    success_count = 0
+    fail_count = 0
+    for user in recipients:
+        chat_id = user.get("telegram_chat_id")
+        name = user.get("name", "Unknown")
+        if not chat_id:
+            logger.warning(f"User {name} has no chat_id, skipping.")
+            fail_count += 1
+            continue
+        res = telegram_sender.send_digest(message_body, deep_dive_link=deep_dive_link, chat_id=chat_id)
+        if res["success"]:
+            success_count += 1
+            if not user.get("_env_fallback"):
+                db.update_user_delivery(chat_id)
+            logger.info(f"Delivered to {name} (chat_id={chat_id})")
+        else:
+            fail_count += 1
+            logger.warning(f"Failed for {name}: {res.get('error')}")
+
+    logger.info(f"Delivery complete: {success_count} succeeded, {fail_count} failed out of {len(recipients)} recipient(s).")
+    if success_count > 0:
+        db.mark_digest_sent(date_str, f"multi:{success_count}")
+    return success_count > 0
 
 
 def run_discover_telegram_id():
@@ -190,14 +226,67 @@ def run_discover_telegram_id():
     print("=" * 45 + "\n")
 
 
+def run_process_registrations():
+    """Poll Telegram for /start and /stop commands to register, link, or deactivate users."""
+    logger.info("Checking for new Telegram bot registrations...")
+    updates = telegram_sender.poll_new_starts()
+    if not updates:
+        logger.info("No new registration commands found.")
+        return
+    registered = 0
+    deactivated = 0
+    reactivated = 0
+    for update in updates:
+        chat_id = update["chat_id"]
+        username = update["username"]
+        first_name = update["first_name"] or username or "User"
+        if update["action"] == "start":
+            existing = db.get_user_by_chat_id(chat_id)
+            if existing and existing.get("is_active"):
+                logger.info(f"User {first_name} (@{username}) already registered and active.")
+                continue
+            elif existing and not existing.get("is_active"):
+                db.reactivate_user(chat_id)
+                telegram_sender.send_welcome_message(chat_id)
+                reactivated += 1
+                logger.info(f"Re-activated user {first_name} (@{username})")
+            else:
+                # Link pre-registered web signup user by Telegram username if present
+                by_username = db.get_user_by_username(username) if username else None
+                if by_username:
+                    db.update_user_chat_id(username, chat_id)
+                    telegram_sender.send_welcome_message(chat_id)
+                    registered += 1
+                    logger.info(f"Linked web signup user {by_username.get('name')} (@{username}), chat_id={chat_id}")
+                else:
+                    user_id = str(uuid.uuid4())
+                    db.add_user(
+                        user_id=user_id,
+                        name=first_name,
+                        telegram_username=username,
+                        telegram_chat_id=chat_id,
+                    )
+                    telegram_sender.send_welcome_message(chat_id)
+                    registered += 1
+                    logger.info(f"Registered new user: {first_name} (@{username}), chat_id={chat_id}")
+        elif update["action"] == "stop":
+            if db.deactivate_user(chat_id):
+                telegram_sender.send_stop_confirmation(chat_id)
+                deactivated += 1
+                logger.info(f"Deactivated user: {first_name} (@{username})")
+    logger.info(f"Registration summary: {registered} new, {reactivated} reactivated, {deactivated} deactivated")
+
+
 async def run_daily_brief():
-    """End-to-end scheduled pipeline: Ingest -> Summarize -> Telegram Dispatch."""
+    """End-to-end scheduled pipeline: Register -> Ingest -> Summarize -> Multi-User Dispatch."""
     logger.info("Starting Daily AI Brief pipeline run...")
+    run_process_registrations()
     await run_ingestion()
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     run_generate_digest(today_str)
     run_send_telegram(today_str)
-    logger.info("Daily brief pipeline completed!")
+    stats = db.get_user_count()
+    logger.info(f"Daily brief pipeline completed! Users: {stats['active']} active, {stats['connected']} connected, {stats['total']} total")
 
 
 def run_interactive_setup():
@@ -260,7 +349,7 @@ def main():
     parser = argparse.ArgumentParser(description="Daily AI News Telegram Bot & Deep-Dive Chat")
     parser.add_argument(
         "--action",
-        choices=["ingest", "digest", "send", "daily_brief", "serve", "telegram_id", "setup"],
+        choices=["ingest", "digest", "send", "daily_brief", "serve", "telegram_id", "setup", "register"],
         default="daily_brief",
         help="Action to perform",
     )
@@ -281,6 +370,8 @@ def main():
         run_send_telegram(args.date)
     elif args.action == "telegram_id":
         run_discover_telegram_id()
+    elif args.action == "register":
+        run_process_registrations()
     elif args.action == "setup":
         run_interactive_setup()
     elif args.action == "daily_brief":

@@ -134,5 +134,73 @@ class TelegramSender:
             logger.error(f"Failed to send Telegram message: {e}")
             return {"success": False, "error": str(e), "message_id": None}
 
+    def poll_new_starts(self) -> list:
+        """Poll Telegram getUpdates for /start and /stop commands and acknowledge them."""
+        if not self.is_token_configured():
+            return []
+        url = f"{TELEGRAM_API_BASE}/bot{self.bot_token}/getUpdates"
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.get(url)
+                data = resp.json()
+                if not data.get("ok"):
+                    return []
+                results = []
+                max_update_id = None
+                for update in data.get("result", []):
+                    max_update_id = update.get("update_id", max_update_id)
+                    msg = update.get("message") or update.get("edited_message") or {}
+                    text = (msg.get("text") or "").strip().lower()
+                    chat = msg.get("chat", {})
+                    chat_id = str(chat.get("id", "")).strip()
+                    if not chat_id:
+                        continue
+                    cmd = text.split()[0].split("@")[0] if text else ""
+                    if cmd in ("/start", "start", "/stop", "stop"):
+                        results.append({
+                            "chat_id": chat_id,
+                            "username": chat.get("username", ""),
+                            "first_name": chat.get("first_name", ""),
+                            "action": "start" if "start" in cmd else "stop",
+                        })
+                # Acknowledge processed updates
+                if max_update_id is not None:
+                    client.get(f"{url}?offset={max_update_id + 1}")
+                return results
+        except Exception as e:
+            logger.error(f"Error polling Telegram updates: {e}")
+            return []
+
+    def _send_text(self, chat_id: str, text: str) -> bool:
+        if not self.is_token_configured():
+            return False
+        url = f"{TELEGRAM_API_BASE}/bot{self.bot_token}/sendMessage"
+        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(url, json=payload)
+                return resp.status_code == 200
+        except Exception as e:
+            logger.error(f"Error sending Telegram message to {chat_id}: {e}")
+            return False
+
+    def send_welcome_message(self, chat_id: str) -> bool:
+        text = (
+            "\U0001f916 <b>Welcome to AI News Bot!</b>\n\n"
+            "You're now registered to receive daily AI intelligence briefs!\n\n"
+            "\u2705 You'll receive a curated news digest every morning.\n\n"
+            "<b>Commands:</b>\n"
+            "/stop \u2014 Pause daily briefs\n"
+            "/start \u2014 Resume daily briefs"
+        )
+        return self._send_text(chat_id, text)
+
+    def send_stop_confirmation(self, chat_id: str) -> bool:
+        text = (
+            "\U0001f44b You've been unsubscribed from daily briefs.\n\n"
+            "Send /start anytime to re-subscribe!"
+        )
+        return self._send_text(chat_id, text)
+
 
 telegram_sender = TelegramSender()

@@ -48,4 +48,4 @@ An automated system that fetches the last 24 hours of AI news, generates a conci
 - [x] Sent and verified live daily AI brief delivery on Telegram
 - [x] Verified Step 2 upgrades (3-model switcher, past date switcher, dynamic story chips)
 - [x] Verified all 3 free LLM providers live (Gemini, Groq `openai/gpt-oss-120b`, OpenRouter `:free` with auto-failover)
-- [x] **Step 3 Ready:** Added lightweight cloud mode (`USE_CHROMADB=false` + SQLite ranked search for Render 512MB Free Tier), `/health`, protected `/api/jobs/daily-brief`, `requirements-cloud.txt`, `render.yaml`, `Dockerfile`, and auto-sync GitHub Actions workflow
+- [x] **Step 3 Deployed:** Live on Render (`https://ai-news-copilot.onrender.com`) with `200 OK`, all 3 free AI models active, and ready for GitHub Actions daily 8:00 AM IST Telegram cron!
